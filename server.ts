@@ -188,6 +188,7 @@ import {
 } from "./server_stadium_activities.ts";
 import {
   advanceSeasonalTournament,
+  buildTournamentSchedulePlan,
   computeTournamentGroupTables,
   computeTournamentStandings,
   ensureCampsDb,
@@ -195,7 +196,10 @@ import {
   generateTournamentSchedule,
   getClubCampsSummary,
   getPlayerCampMatchBonus,
+  getTournamentExpectedTotalMatches,
   normalizeTournamentFormatConfig,
+  parseMskDateTimeToMs,
+  processExpiredTournamentInvites,
   registerCampsAndTournamentsRoutes,
   resolveWorldLocation,
   TOURNAMENT_FORMATS,
@@ -24617,6 +24621,7 @@ function applyTechDefeat(f, pr) {
   reconcileRefereeStats();
   invalidateAgg();
   advanceCup();
+  if (String(f.comp || "").startsWith("tournament_")) runSafe("advanceTournament", () => advanceSeasonalTournament(getCampsCtx(), f.comp));
   save();
   try {
     tgMatchBroadcast(f, f?.comp || "rpl", `⚠️ <b>Техническое поражение (${f.hg}:${f.ag})</b>
@@ -45454,6 +45459,7 @@ app.post("/api/admin/friendly/resolve", admin, (req, res) => {
 app.get("/api/tournaments", (req, res) => {
   ensureCampsDb(db);
   const ctx = getCampsCtx();
+  processExpiredTournamentInvites(ctx);
   const tournaments = (db.tournaments || []).map((trn: any) => {
     const invList = Object.values(trn.invitations || {}).map((inv: any) => ({
       ...inv,
@@ -45462,8 +45468,11 @@ app.get("/api/tournaments", (req, res) => {
       isOwned: isClubOwned(inv.teamId),
     }));
     const normFmt = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, (trn.teamIds || []).length || 2);
-    const fixturesCount = (db.fixtures || []).filter((f: any) => f.comp === trn.compId).length;
-    const doneCount = (db.fixtures || []).filter((f: any) => f.comp === trn.compId && f.status === "done").length;
+    const trnFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === S());
+    const fixturesCount = trnFx.length;
+    const doneCount = trnFx.filter((f: any) => f.status === "done").length;
+    const expectedTotalMatches = getTournamentExpectedTotalMatches(trn);
+    const scheduleRounds = buildTournamentSchedulePlan(ctx, trn, trnFx);
     const groupTables = computeTournamentGroupTables(ctx, trn);
     const standings = normFmt.formatType === "groups_playoff" ? [] : computeTournamentStandings(ctx, trn);
     return {
@@ -45471,6 +45480,12 @@ app.get("/api/tournaments", (req, res) => {
       formatType: normFmt.formatType,
       formatTitle: normFmt.formatTitle,
       formatConfig: normFmt.formatConfig,
+      roundRealDates: trn.roundRealDates || {},
+      invitesCloseAtMsk: trn.invitesCloseAtMsk || null,
+      invitesCloseAtMs: trn.invitesCloseAtMs || null,
+      invitesClosedProcessed: !!trn.invitesClosedProcessed,
+      scheduleRounds,
+      expectedTotalMatches,
       groupTables,
       standings,
       championName: trn.championId ? tn(trn.championId) : null,
@@ -45489,8 +45504,19 @@ app.get("/api/tournaments", (req, res) => {
 });
 app.post("/api/admin/tournament", admin, (req, res) => {
   ensureCampsDb(db);
-  const { name, pauseType, formatType, formatConfig, country, city, stadium, startDate, endDate, matchIntervalDays, prizePool, description, teamIds, autoAcceptUnowned, generateNow } = req.body;
+  const { name, pauseType, formatType, formatConfig, country, city, stadium, startDate, endDate, matchIntervalDays, prizePool, description, teamIds, autoAcceptUnowned, generateNow, invitesCloseAtMsk } = req.body;
   if (!name || !country || !city || !startDate) return fail(res, "Заполните название, страну, город и дату начала");
+  const rawCloseMsk = String(invitesCloseAtMsk || "").trim();
+  let closeAtMsk: string | null = null;
+  let closeAtMs: number | null = null;
+  if (rawCloseMsk) {
+    const parsedMs = parseMskDateTimeToMs(rawCloseMsk);
+    if (!parsedMs) {
+      return fail(res, "Укажите корректную дату и время закрытия заявок по МСК");
+    }
+    closeAtMsk = rawCloseMsk.replace(" ", "T").slice(0, 16);
+    closeAtMs = parsedMs;
+  }
   const teams = Array.isArray(teamIds) ? [...new Set(teamIds.map((id: any) => String(id)).filter((id: string) => team(id)))] : [];
   const normFmt = normalizeTournamentFormatConfig(formatType, formatConfig, teams.length);
   const fmtMeta = TOURNAMENT_FORMATS.find((f) => f.id === normFmt.formatType)!;
@@ -45527,7 +45553,7 @@ app.post("/api/admin/tournament", admin, (req, res) => {
         type: "tournament_invite",
         subtype: "invited",
         title: `Приглашение на ${pauseType === "winter" ? "зимний" : "летний"} турнир «${String(name).trim()}»`,
-        message: `Администрация пригласила ваш клуб на турнир (${normFmt.formatTitle}) в г. ${loc.city} (${loc.country}), старт ${startDate}. Вы можете согласиться (с оплатой дороги) или отказаться в разделе «Сборы и турниры».`,
+        message: `Администрация пригласила ваш клуб на турнир (${normFmt.formatTitle}) в г. ${loc.city} (${loc.country}), старт ${startDate}.${closeAtMsk ? ` Заявки принимаются до ${closeAtMsk.replace("T", " ")} МСК.` : ""} Вы можете согласиться (с оплатой дороги) или отказаться в разделе «Сборы и турниры».`,
         amount: 0,
         formattedAmount: "",
         createdAt: Date.now(),
@@ -45560,6 +45586,10 @@ app.post("/api/admin/tournament", admin, (req, res) => {
     prizePool: Math.max(0, Number(prizePool || 0)),
     description: cleanTxt(description || "", 260),
     status: "inviting",
+    invitesCloseAtMsk: closeAtMsk,
+    invitesCloseAtMs: closeAtMs,
+    invitesClosedProcessed: false,
+    roundRealDates: {},
     invitations,
     teamIds: acceptedInit,
     createdAt: nowIso
@@ -45570,6 +45600,7 @@ app.post("/api/admin/tournament", admin, (req, res) => {
   if (generateNow && acceptedInit.length >= fmtMeta.minTeams) {
     matchesCreated = generateTournamentSchedule(getCampsCtx(), trn);
   }
+  processExpiredTournamentInvites(getCampsCtx());
   save();
   res.json({ ok: 1, tournament: trn, matchesCreated });
 });
@@ -47857,6 +47888,30 @@ function getCampsCtx(): CampsTournamentsContext {
     cleanTxt,
     compName: (id: string) => compOf(id)?.name || id,
     getSeasonBreakState,
+    invalidateAgg,
+    onFixturesScheduleChanged: (fixtureIds: string[]) => {
+      for (const fid of fixtureIds) {
+        const f = fx(fid);
+        if (!f) continue;
+        if (f.status === "generating" && f.hold) {
+          clearTimeout(timers[f.id]);
+          delete timers[f.id];
+          const newStart = realAt(f).getTime();
+          const waitMs = newStart - Date.now();
+          const leadMs = (db.settings.aiLeadSec !== void 0 ? +db.settings.aiLeadSec : 240) * 1e3;
+          if (waitMs <= 1e3) {
+            beginLive(f.id);
+          } else if (waitMs <= leadMs + 6e4 && waitMs <= 2147483647) {
+            f.hold = newStart;
+            timers[f.id] = setTimeout(() => beginLive(f.id), waitMs);
+          } else {
+            f.hold = null;
+            f.status = "scheduled";
+          }
+        }
+      }
+      setTimeout(runAutoStartTick, 50);
+    },
   };
 }
 registerCampsAndTournamentsRoutes(app, getCampsCtx());

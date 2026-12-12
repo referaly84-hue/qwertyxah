@@ -2,13 +2,14 @@
 
 export interface CampsClientHelpers {
   api: (path: string, body?: any, method?: string) => Promise<any>;
-  act: (fn: () => Promise<any>, okMsg?: string) => Promise<any>;
+  act: (fn: () => Promise<any>, okMsg?: string | ((res: any) => string)) => Promise<any>;
   e: (s: any) => string;
   fmtD: (iso: string) => string;
   teamLogo: (id: string) => string;
   teamName: (id: string) => string;
   toast?: (msg: string, isErr?: boolean) => void;
   getTeams?: () => any[];
+  isAdmin?: () => boolean;
 }
 
 declare global {
@@ -507,6 +508,18 @@ async function renderClubCampsTab(
                       ${trn.pendingTeamsCount ? ` · Ждут ответа: ${trn.pendingTeamsCount}` : ""}
                       ${trn.declinedTeamsCount ? ` · Отказались: ${trn.declinedTeamsCount}` : ""}
                     </div>
+                    ${trn.invitesCloseAtMsk ? `
+                      <div class="small" style="margin-top:4px;color:${trn.invitesClosedProcessed ? "#b91c1c" : "#0369a1"};font-weight:600">
+                        ⏰ ${trn.invitesClosedProcessed
+                          ? `Приём заявок закрыт (${fmtDateRu(trn.invitesCloseAtMsk.slice(0, 10))} ${esc(trn.invitesCloseAtMsk.slice(11, 16))} МСК)`
+                          : `Заявки принимаются до ${fmtDateRu(trn.invitesCloseAtMsk.slice(0, 10))} ${esc(trn.invitesCloseAtMsk.slice(11, 16))} МСК (после этого ожидающие отклоняются автоматически)`}
+                      </div>
+                    ` : ""}
+                    ${st === "pending" && trn.status === "scheduled" ? `
+                      <div class="small" style="margin-top:4px;color:#0f766e;font-weight:600">
+                        🔄 Расписание турнира уже создано и автоматически подстроится под ваш клуб при принятии приглашения.
+                      </div>
+                    ` : ""}
                     ${inv.travelPlan ? `
                       <div class="small" style="margin-top:6px;color:#166534;font-weight:600">
                         Выезд оплачен: ${esc(inv.travelPlan.hotelName)} · ${inv.travelPlan.squadPlayerIds?.length || 0} игр. · ${fmtEur(inv.travelPlan.totalCost)}
@@ -516,7 +529,7 @@ async function renderClubCampsTab(
                     ${st === "declined" && inv.declineReason ? `<div class="small muted" style="margin-top:4px">Причина отказа: ${esc(inv.declineReason)}</div>` : ""}
                   </div>
                   <div class="row" style="gap:8px;flex-wrap:wrap;flex-shrink:0">
-                    ${st === "pending" ? `
+                    ${st === "pending" && !(trn.invitesCloseAtMs && Date.now() >= Number(trn.invitesCloseAtMs)) ? `
                       <button type="button" class="btn" data-trn-accept="${esc(trn.id)}">Принять участие и оформить дорогу</button>
                       <button type="button" class="btn alt" data-trn-decline="${esc(trn.id)}">Отказаться</button>
                     ` : st === "accepted" ? `
@@ -1573,6 +1586,10 @@ async function renderAdminTournamentsTab(
             <input id="tn_interval" type="number" min="1" max="7" value="3" style="width:95px">
           </div>
           <div>
+            <label class="small muted">Закрытие заявок (МСК, опц.)</label>
+            <input id="tn_close_msk" type="datetime-local" style="width:185px" title="В указанное время по МСК все ожидающие приглашения автоматически отклонятся">
+          </div>
+          <div>
             <label class="small muted">Призовой фонд (€)</label>
             <input id="tn_prize" type="number" min="0" step="50000" value="500000" style="width:140px">
           </div>
@@ -1615,16 +1632,20 @@ async function renderAdminTournamentsTab(
       <div class="panel">
         <h3>Турниры межсезонья (${trns.length})</h3>
         ${trns.length ? trns.map((tr) => {
-          const invList: any[] = tr.invitationsList || [];
+          const invList: any[] = (tr.invitationsList || []).slice().sort((a: any, b: any) => String(a.teamName || "").localeCompare(String(b.teamName || ""), "ru"));
           const accepted = invList.filter((x) => x.status === "accepted");
           const pending = invList.filter((x) => x.status === "pending");
           const declined = invList.filter((x) => x.status === "declined");
           const fmtInfo = TOURNAMENT_FORMAT_LIST.find((f) => f.id === tr.formatType);
           const minT = fmtInfo?.minTeams || 2;
+          const scheduleRounds: any[] = tr.scheduleRounds || [];
+          const firstActiveRound = scheduleRounds.find((r: any) => r.status !== "done") || scheduleRounds[0] || null;
+          const existingIdSet = new Set(invList.map((x: any) => x.teamId));
+          const inviteCandidates = teams.filter((tm: any) => tm && !existingIdSet.has(tm.id));
           return `
-          <div class="cmp-camp-card" style="margin-bottom:12px">
+          <div class="cmp-camp-card" style="margin-bottom:14px">
             <div class="row sp" style="flex-wrap:wrap;gap:10px;align-items:flex-start">
-              <div>
+              <div style="flex:1;min-width:280px">
                 <div class="cmp-meta-line" style="margin-bottom:3px">
                   <span>${tr.pauseType === "winter" ? "❄️ Зимний турнир" : "☀️ Летний турнир"}</span>
                   <span aria-hidden="true">·</span>
@@ -1633,20 +1654,18 @@ async function renderAdminTournamentsTab(
                   <span>${fmtDateRu(tr.startDate)} — ${fmtDateRu(tr.endDate || tr.startDate)}</span>
                   <span aria-hidden="true">·</span>
                   <span style="font-weight:700;color:${tr.status === "finished" ? "#15803d" : "var(--deep)"}">
-                    ${tr.status === "finished" ? `Завершён${tr.championName ? ` · 🏆 ${esc(tr.championName)}` : ""}` : tr.status === "scheduled" ? `Идёт (${tr.doneCount || 0}/${tr.fixturesCount || 0} матчей)` : "Сбор ответов от клубов"}
+                    ${tr.status === "finished" ? `Завершён${tr.championName ? ` · 🏆 ${esc(tr.championName)}` : ""}` : tr.status === "scheduled" ? `Идёт (${tr.doneCount || 0}/${tr.expectedTotalMatches || tr.fixturesCount || 0} матчей)` : "Сбор ответов от клубов"}
                   </span>
                 </div>
                 <b style="font-size:16px;color:var(--deep)">${esc(tr.name)}</b>
                 <div class="small" style="margin-top:3px;color:var(--green);font-weight:600">
-                  Формат: ${esc(describeTournamentFormat(tr))}
+                  Формат: ${esc(describeTournamentFormat(tr))} · Туров: ${scheduleRounds.length || "—"}
                 </div>
-                <div class="small" style="margin-top:6px;line-height:1.5">
-                  <span style="color:#15803d;font-weight:700">✅ Приняли (${accepted.length}):</span>
-                  ${accepted.map((x) => `${esc(x.teamName)}${x.travelPlan ? ` (выезд ${fmtEur(x.travelPlan.totalCost)})` : x.autoAccepted ? " (ИИ)" : ""}`).join(", ") || "пока нет"}
-                  <br>
-                  <span style="color:#b45309;font-weight:700">⏳ Ждут ответа (${pending.length}):</span>
-                  ${pending.map((x) => esc(x.teamName)).join(", ") || "нет"}
-                  ${declined.length ? `<br><span style="color:#b91c1c;font-weight:700">❌ Отказались (${declined.length}):</span> ${declined.map((x) => `${esc(x.teamName)}${x.declineReason ? ` (${esc(x.declineReason)})` : ""}`).join(", ")}` : ""}
+                <div class="small" style="margin-top:4px;color:var(--muted)">
+                  <span style="color:#15803d;font-weight:700">✅ Приняли: ${accepted.length}</span> ·
+                  <span style="color:#b45309;font-weight:700">⏳ Ждут: ${pending.length}</span> ·
+                  <span style="color:#b91c1c;font-weight:700">❌ Отказ: ${declined.length}</span>
+                  ${tr.scheduleAdaptedAt ? ` · <span style="color:#0f766e">🔄 Расписание авто-подстроено</span>` : ""}
                 </div>
               </div>
               <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -1656,6 +1675,79 @@ async function renderAdminTournamentsTab(
                 <button type="button" class="btn alt sm" style="color:#b91c1c" data-tndel="${esc(tr.id)}">Удалить</button>
               </div>
             </div>
+
+            ${scheduleRounds.length ? `
+              <div style="margin-top:10px;padding:10px 12px;background:#f8fbf9;border:1px solid var(--line);border-radius:8px">
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                  <span class="small" style="font-weight:700;color:var(--deep)">📅 Перенос тура (реальное время МСК):</span>
+                  <select class="trn_rs_round" data-trn-rs-round="${esc(tr.id)}" style="font-size:12.5px;padding:4px 8px;min-width:190px">
+                    ${scheduleRounds.map((sr: any) => `
+                      <option value="${sr.round}" data-rdate="${esc(sr.realDate || sr.gameDate)}" data-rtime="${esc(sr.realTime || "")}" ${firstActiveRound && sr.round === firstActiveRound.round ? "selected" : ""}>
+                        ${esc(sr.title)} — ${fmtDateRu(sr.realDate || sr.gameDate)}${sr.isPendingDraw ? " (буд.)" : ` (${sr.doneCount}/${sr.fixturesCount})`}
+                      </option>
+                    `).join("")}
+                  </select>
+                  <input type="date" class="trn_rs_date" data-trn-rs-date="${esc(tr.id)}" value="${esc(firstActiveRound?.realDate || firstActiveRound?.gameDate || tr.startDate)}" style="width:145px;font-size:12.5px;padding:4px 8px">
+                  <input type="time" class="trn_rs_time" data-trn-rs-time="${esc(tr.id)}" value="${esc(firstActiveRound?.realTime || "")}" style="width:105px;font-size:12.5px;padding:4px 8px" title="Необязательно: единое время МСК для матчей тура">
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;color:#92400e">
+                    <input type="checkbox" class="trn_rs_post" data-trn-rs-post="${esc(tr.id)}" style="width:auto"> Перенос
+                  </label>
+                  <button type="button" class="btn alt sm" data-trn-rs-apply="${esc(tr.id)}">Применить к туру</button>
+                  <button type="button" class="btn alt sm" data-trn-rs-shift="${esc(tr.id)}" data-days="1" title="Сдвинуть выбранный тур на +1 день в реальности">+1 день</button>
+                  <button type="button" class="btn alt sm" data-trn-rs-shift-all="${esc(tr.id)}" data-days="1" title="Сдвинуть все туры турнира на +1 день">+1 дн. ко всем</button>
+                </div>
+              </div>
+            ` : ""}
+
+            <div style="margin-top:8px;padding:10px 12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px">
+              <div class="row sp" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                  <span class="small" style="font-weight:700;color:#92400e">⏰ Авто-закрытие ожидающих заявок (МСК):</span>
+                  <input type="datetime-local" data-trn-dl-inp="${esc(tr.id)}" value="${esc(tr.invitesCloseAtMsk || "")}" style="font-size:12.5px;padding:4px 8px;width:185px">
+                  <button type="button" class="btn alt sm" data-trn-dl-save="${esc(tr.id)}">Сохранить срок МСК</button>
+                  ${tr.invitesCloseAtMsk ? `<button type="button" class="btn alt sm" data-trn-dl-clear="${esc(tr.id)}">Сбросить</button>` : ""}
+                  <span class="small muted">
+                    ${tr.invitesClosedProcessed ? "🔒 Заявки уже закрыты" : tr.invitesCloseAtMsk ? `Активно до ${fmtDateRu(tr.invitesCloseAtMsk.slice(0, 10))} ${esc(tr.invitesCloseAtMsk.slice(11, 16))} МСК` : "Без авто-закрытия"}
+                  </span>
+                </div>
+                ${pending.length ? `<button type="button" class="btn alt sm" style="color:#b45309;border-color:#f59e0b" data-trn-close-now="${esc(tr.id)}">Закрыть ожидающие сейчас (${pending.length})</button>` : ""}
+              </div>
+            </div>
+
+            <details style="margin-top:8px" ${tr.status === "inviting" || pending.length ? "open" : ""}>
+              <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--deep);user-select:none">
+                👥 Управление командами и статусами (${invList.length})
+              </summary>
+              <div style="margin-top:8px;display:flex;flex-direction:column;gap:5px">
+                ${invList.map((x: any) => `
+                  <div class="row sp" style="padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;gap:8px;flex-wrap:wrap">
+                    <div class="row" style="gap:6px;align-items:center;min-width:180px">
+                      ${x.teamLogo ? `<img src="${esc(x.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain">` : ""}
+                      <b style="font-size:13px">${esc(x.teamName)}</b>
+                      <span class="small muted">
+                        ${x.travelPlan ? `· выезд ${fmtEur(x.travelPlan.totalCost)}` : x.autoAccepted ? "· ИИ" : x.autoDeclined ? "· истёк срок МСК" : x.declineReason ? `· ${esc(x.declineReason)}` : ""}
+                      </span>
+                    </div>
+                    <div class="row" style="gap:6px;align-items:center">
+                      <select data-trn-mstatus="${esc(tr.id)}" data-tid="${esc(x.teamId)}" style="font-size:12px;padding:3px 8px">
+                        <option value="accepted" ${x.status === "accepted" ? "selected" : ""}>✅ Участвует</option>
+                        <option value="pending" ${x.status === "pending" ? "selected" : ""}>⏳ Ожидает</option>
+                        <option value="declined" ${x.status === "declined" ? "selected" : ""}>❌ Отклонён</option>
+                      </select>
+                      <button type="button" class="btn alt sm" style="color:#b91c1c;padding:3px 8px" data-trn-mremove="${esc(tr.id)}" data-tid="${esc(x.teamId)}" title="Убрать команду из турнира">Убрать</button>
+                    </div>
+                  </div>
+                `).join("")}
+                ${inviteCandidates.length ? `
+                  <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">
+                    <select data-trn-add-sel="${esc(tr.id)}" style="font-size:12.5px;padding:4px 8px;min-width:210px">
+                      ${inviteCandidates.map((tm: any) => `<option value="${esc(tm.id)}">${esc(tm.name)}</option>`).join("")}
+                    </select>
+                    <button type="button" class="btn alt sm" data-trn-add-btn="${esc(tr.id)}">+ Добавить / пригласить клуб</button>
+                  </div>
+                ` : ""}
+              </div>
+            </details>
           </div>`;
         }).join("") : '<div class="empty">Турниров межсезонья пока нет.</div>'}
       </div>
@@ -1944,6 +2036,7 @@ async function renderAdminTournamentsTab(
           startDate: (ab.querySelector("#tn_date") as HTMLInputElement)?.value || "",
           endDate: (ab.querySelector("#tn_end_date") as HTMLInputElement)?.value || "",
           matchIntervalDays: Number((ab.querySelector("#tn_interval") as HTMLInputElement)?.value || 3),
+          invitesCloseAtMsk: (ab.querySelector("#tn_close_msk") as HTMLInputElement)?.value || "",
           prizePool: Number((ab.querySelector("#tn_prize") as HTMLInputElement)?.value || 0),
           description: (ab.querySelector("#tn_desc") as HTMLInputElement)?.value || "",
           teamIds: [...selectedIds],
@@ -1983,6 +2076,152 @@ async function renderAdminTournamentsTab(
       const r = await helpers.act(
         () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}`, {}, "DELETE"),
         "Турнир удалён"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  // Sync round date/time inputs when round dropdown changes
+  ab.querySelectorAll<HTMLSelectElement>("[data-trn-rs-round]").forEach((sel) => {
+    sel.onchange = () => {
+      const id = sel.dataset.trnRsRound || "";
+      const opt = sel.options[sel.selectedIndex];
+      const dateInp = ab.querySelector(`[data-trn-rs-date="${id}"]`) as HTMLInputElement | null;
+      const timeInp = ab.querySelector(`[data-trn-rs-time="${id}"]`) as HTMLInputElement | null;
+      if (dateInp && opt?.dataset.rdate) dateInp.value = opt.dataset.rdate;
+      if (timeInp) timeInp.value = opt?.dataset.rtime || "";
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-rs-apply]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnRsApply || "";
+      const roundSel = ab.querySelector(`[data-trn-rs-round="${id}"]`) as HTMLSelectElement | null;
+      const dateInp = ab.querySelector(`[data-trn-rs-date="${id}"]`) as HTMLInputElement | null;
+      const timeInp = ab.querySelector(`[data-trn-rs-time="${id}"]`) as HTMLInputElement | null;
+      const postChk = ab.querySelector(`[data-trn-rs-post="${id}"]`) as HTMLInputElement | null;
+      const round = Number(roundSel?.value || 1);
+      const realDate = (dateInp?.value || "").trim();
+      const realTime = (timeInp?.value || "").trim();
+      const r = await helpers.act(
+        () =>
+          helpers.api(`/admin/tournament/${encodeURIComponent(id)}/round-schedule`, {
+            round,
+            ...(realDate ? { realDate } : {}),
+            ...(realTime ? { realTime } : {}),
+            ...(postChk?.checked ? { postponed: true } : {}),
+          }),
+        (res: any) => `Тур ${round} перенесён (обновлено матчей: ${res?.updatedFixtures ?? 0})`
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-rs-shift]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnRsShift || "";
+      const shiftDays = Number(btn.dataset.days || 1);
+      const roundSel = ab.querySelector(`[data-trn-rs-round="${id}"]`) as HTMLSelectElement | null;
+      const round = Number(roundSel?.value || 1);
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/round-schedule`, { round, shiftDays }),
+        `Тур ${round} сдвинут на ${shiftDays > 0 ? `+${shiftDays}` : shiftDays} дн.`
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-rs-shift-all]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnRsShiftAll || "";
+      const shiftDays = Number(btn.dataset.days || 1);
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/round-schedule`, { round: "all", shiftDays }),
+        `Все туры турнира сдвинуты на ${shiftDays > 0 ? `+${shiftDays}` : shiftDays} дн.`
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  // MSK auto-close deadline controls
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-dl-save]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnDlSave || "";
+      const inp = ab.querySelector(`[data-trn-dl-inp="${id}"]`) as HTMLInputElement | null;
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/invite-deadline`, { invitesCloseAtMsk: inp?.value || "" }),
+        "Время закрытия заявок по МСК сохранено"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-dl-clear]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnDlClear || "";
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/invite-deadline`, { invitesCloseAtMsk: "" }),
+        "Авто-закрытие заявок отключено"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-close-now]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnCloseNow || "";
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/invite-deadline`, { closeNow: true }),
+        (res: any) => `Закрыто ожидающих приглашений: ${res?.closedCount ?? 0}`
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  // Admin: member status change & team removal & invite more
+  ab.querySelectorAll<HTMLSelectElement>("[data-trn-mstatus]").forEach((sel) => {
+    sel.onchange = async () => {
+      const id = sel.dataset.trnMstatus || "";
+      const teamId = sel.dataset.tid || "";
+      const status = sel.value;
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/member-status`, { teamId, status }),
+        (res: any) =>
+          res?.adaptResult?.adapted
+            ? "Статус клуба изменён, расписание автоматически перестроено"
+            : "Статус клуба обновлён"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-mremove]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnMremove || "";
+      const teamId = btn.dataset.tid || "";
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/member-status`, { teamId, status: "remove" }),
+        (res: any) =>
+          res?.adaptResult?.adapted
+            ? "Команда убрана из турнира, расписание перестроено"
+            : "Команда убрана из турнира"
+      );
+      if (r) helpers.refreshAdmin();
+    };
+  });
+
+  ab.querySelectorAll<HTMLButtonElement>("[data-trn-add-btn]").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.trnAddBtn || "";
+      const sel = ab.querySelector(`[data-trn-add-sel="${id}"]`) as HTMLSelectElement | null;
+      const teamId = sel?.value || "";
+      if (!teamId) return;
+      const r = await helpers.act(
+        () => helpers.api(`/admin/tournament/${encodeURIComponent(id)}/invite`, { teamIds: [teamId], autoAcceptUnowned: true }),
+        (res: any) =>
+          res?.adaptResult?.adapted
+            ? "Клуб добавлен и расписание автоматически подстроено"
+            : "Клуб добавлен в турнир"
       );
       if (r) helpers.refreshAdmin();
     };
@@ -2109,6 +2348,11 @@ async function renderPublicTournamentsPage(
   const groupTables: any[] = activeTrn.groupTables || [];
   const overallStandings: any[] = Array.isArray(activeTrn.standings) && activeTrn.standings.length ? activeTrn.standings : tbFallback;
   const bracketHtml = renderPlayoffBracketSectionHtml(fxList || [], helpers.teamName);
+  const scheduleRounds: any[] = Array.isArray(activeTrn.scheduleRounds) ? activeTrn.scheduleRounds : [];
+  const fxById = new Map<string, any>((fxList || []).map((f: any) => [f.id, f]));
+  const totalExpected = Number(activeTrn.expectedTotalMatches || (fxList || []).length || 0);
+  const isAdmin = !!(helpers.isAdmin && helpers.isAdmin());
+  const firstShiftRound = scheduleRounds.find((r: any) => r.status !== "done") || scheduleRounds[0] || null;
 
   app.innerHTML = `
     <div class="cmp-wrap">
@@ -2121,7 +2365,8 @@ async function renderPublicTournamentsPage(
             ${activeTrn.prizePool > 0 ? ` · Призовой фонд: ${fmtEur(activeTrn.prizePool)}` : ""}
           </div>
           <div class="small" style="margin-top:6px;opacity:.9">
-            Регламент: ${esc(describeTournamentFormat(activeTrn))}
+            Регламент: ${esc(describeTournamentFormat(activeTrn))}${scheduleRounds.length ? ` · Туров: ${scheduleRounds.length}` : ""}
+            ${activeTrn.invitesCloseAtMsk ? ` · Приём заявок до ${fmtDateRu(activeTrn.invitesCloseAtMsk.slice(0, 10))} ${esc(activeTrn.invitesCloseAtMsk.slice(11, 16))} МСК` : ""}
           </div>
         </div>
         <div class="cmp-kpis">
@@ -2131,7 +2376,7 @@ async function renderPublicTournamentsPage(
           </div>
           <div class="cmp-kpi">
             <div class="cmp-kpi-lbl">Матчи</div>
-            <div class="cmp-kpi-val">${activeTrn.doneCount || 0}/${(fxList || []).length}</div>
+            <div class="cmp-kpi-val">${activeTrn.doneCount || 0}/${totalExpected}</div>
           </div>
         </div>
       </div>
@@ -2189,7 +2434,7 @@ async function renderPublicTournamentsPage(
                   <b>${esc(x.teamName)}</b>
                 </div>
                 <span style="font-weight:600;color:${x.status === "accepted" ? "#15803d" : x.status === "declined" ? "#b91c1c" : "#b45309"}">
-                  ${x.status === "accepted" ? "✅ Участвует" : x.status === "declined" ? "❌ Отказался" : "⏳ Приглашён"}
+                  ${x.status === "accepted" ? "✅ Участвует" : x.status === "declined" ? (x.autoDeclined ? "❌ Отклонён (срок МСК)" : "❌ Отказался") : "⏳ Приглашён"}
                 </span>
               </div>
             `).join("")}
@@ -2197,13 +2442,82 @@ async function renderPublicTournamentsPage(
         </div>
 
         <div class="panel">
-          <h3 style="margin-top:0">Календарь матчей</h3>
-          ${Array.isArray(fxList) && fxList.length ? `
+          <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <h3 style="margin:0">Календарь матчей</h3>
+            ${scheduleRounds.length ? `<span class="small muted">Всего туров: <b>${scheduleRounds.length}</b></span>` : ""}
+          </div>
+          ${isAdmin && scheduleRounds.length ? `
+            <div style="margin-bottom:12px;padding:10px 12px;background:#f8fbf9;border:1px solid var(--line);border-radius:8px">
+              <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+                <span class="small" style="font-weight:700;color:var(--deep)">📅 Перенос тура (МСК):</span>
+                <select id="pub_trn_rs_round" style="font-size:12.5px;padding:4px 8px">
+                  ${scheduleRounds.map((sr: any) => `
+                    <option value="${sr.round}" data-rdate="${esc(sr.realDate || sr.gameDate)}" data-rtime="${esc(sr.realTime || "")}" ${firstShiftRound && sr.round === firstShiftRound.round ? "selected" : ""}>
+                      ${esc(sr.title)} (${fmtDateRu(sr.realDate || sr.gameDate)})
+                    </option>
+                  `).join("")}
+                </select>
+                <input type="date" id="pub_trn_rs_date" value="${esc(firstShiftRound?.realDate || firstShiftRound?.gameDate || activeTrn.startDate)}" style="width:140px;font-size:12.5px;padding:4px 8px">
+                <input type="time" id="pub_trn_rs_time" value="${esc(firstShiftRound?.realTime || "")}" style="width:100px;font-size:12.5px;padding:4px 8px">
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;color:#92400e"><input type="checkbox" id="pub_trn_rs_post" style="width:auto"> Перенос</label>
+                <button type="button" class="btn alt sm" id="pub_trn_rs_apply">Применить</button>
+              </div>
+            </div>
+          ` : ""}
+          ${scheduleRounds.length ? `
+            <div style="display:flex;flex-direction:column;gap:12px">
+              ${scheduleRounds.map((sr: any) => {
+                const rFx = (sr.fixtureIds || []).map((fid: string) => fxById.get(fid)).filter(Boolean);
+                const rRealDate = sr.realDate || sr.gameDate;
+                const rGameDate = sr.gameDate || rRealDate;
+                const hasDiffGameDate = rRealDate && rGameDate && rRealDate !== rGameDate;
+                return `
+                  <div style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff">
+                    <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--line)">
+                      <div>
+                        <b style="font-size:13.5px;color:var(--deep)">${esc(sr.title)}</b>
+                        ${sr.postponed ? ` <span class="tag sm" style="background:#fef3c7;color:#92400e;border-color:#f59e0b">Перенос</span>` : ""}
+                      </div>
+                      <div class="small muted">
+                        ⏰ <b>${fmtDateRu(rRealDate)} МСК</b>${sr.realTime ? ` ${esc(sr.realTime)}` : ""}${hasDiffGameDate ? ` · 🎮 ${fmtDateRu(rGameDate)}` : ""}
+                      </div>
+                    </div>
+                    ${rFx.length ? `
+                      <div style="display:flex;flex-direction:column;gap:6px">
+                        ${rFx.map((f: any) => {
+                          const fRealD = f.realDate || f.gameDate || f.date;
+                          const fRealT = f.realTime || f.time || "";
+                          return `
+                            <a href="#/match/${esc(f.id)}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fbfdfc;color:inherit;text-decoration:none">
+                              <div>
+                                <div class="small muted">
+                                  ${fmtDateRu(fRealD)} ${esc(fRealT)} МСК${f.postponed ? " · перенос" : ""}
+                                  ${f.label && activeTrn.formatType === "groups_playoff" ? ` · ${esc(f.label)}` : ""}
+                                </div>
+                                <div style="font-weight:700;margin-top:2px">${esc(f.homeName || helpers.teamName(f.home))} — ${esc(f.awayName || helpers.teamName(f.away))}</div>
+                              </div>
+                              <div style="font:700 15px Unbounded,sans-serif;color:var(--deep);white-space:nowrap">
+                                ${f.status === "done" ? `${f.hg}:${f.ag}${f.pen ? ` (п.)` : ""}` : f.status === "live" ? "LIVE" : "—:—"}
+                              </div>
+                            </a>
+                          `;
+                        }).join("")}
+                      </div>
+                    ` : `
+                      <div class="small muted" style="padding:6px 2px">
+                        📅 Запланировано матчей: <b>${sr.expectedMatchesCount || 0}</b> · ${esc(sr.drawNote || "Пары определятся перед началом этапа")}
+                      </div>
+                    `}
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : Array.isArray(fxList) && fxList.length ? `
             <div style="display:flex;flex-direction:column;gap:8px">
               ${fxList.map((f: any) => `
                 <a href="#/match/${esc(f.id)}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit;text-decoration:none">
                   <div>
-                    <div class="small muted">${esc(f.label || `${f.round}-й тур`)} · ${fmtDateRu(f.gameDate || f.date)} ${esc(f.time || "")}</div>
+                    <div class="small muted">${esc(f.label || `${f.round}-й тур`)} · ${fmtDateRu(f.realDate || f.gameDate || f.date)} ${esc(f.realTime || f.time || "")} МСК</div>
                     <div style="font-weight:700;margin-top:2px">${esc(f.homeName || helpers.teamName(f.home))} — ${esc(f.awayName || helpers.teamName(f.away))}</div>
                   </div>
                   <div style="font:700 15px Unbounded,sans-serif;color:var(--deep);white-space:nowrap">
@@ -2217,6 +2531,39 @@ async function renderPublicTournamentsPage(
       </div>
     </div>
   `;
+
+  if (isAdmin && scheduleRounds.length) {
+    const pubSel = app.querySelector("#pub_trn_rs_round") as HTMLSelectElement | null;
+    const pubDate = app.querySelector("#pub_trn_rs_date") as HTMLInputElement | null;
+    const pubTime = app.querySelector("#pub_trn_rs_time") as HTMLInputElement | null;
+    const pubPost = app.querySelector("#pub_trn_rs_post") as HTMLInputElement | null;
+    const pubApply = app.querySelector("#pub_trn_rs_apply") as HTMLButtonElement | null;
+    if (pubSel) {
+      pubSel.onchange = () => {
+        const opt = pubSel.options[pubSel.selectedIndex];
+        if (pubDate && opt?.dataset.rdate) pubDate.value = opt.dataset.rdate;
+        if (pubTime) pubTime.value = opt?.dataset.rtime || "";
+      };
+    }
+    if (pubApply) {
+      pubApply.onclick = async () => {
+        const round = Number(pubSel?.value || 1);
+        const realDate = (pubDate?.value || "").trim();
+        const realTime = (pubTime?.value || "").trim();
+        const r = await helpers.act(
+          () =>
+            helpers.api(`/admin/tournament/${encodeURIComponent(activeTrn.id)}/round-schedule`, {
+              round,
+              ...(realDate ? { realDate } : {}),
+              ...(realTime ? { realTime } : {}),
+              ...(pubPost?.checked ? { postponed: true } : {}),
+            }),
+          (res: any) => `Тур ${round} перенесён (матчей обновлено: ${res?.updatedFixtures ?? 0})`
+        );
+        if (r) renderPublicTournamentsPage(app, activeTrn.id, helpers);
+      };
+    }
+  }
 }
 
 if (typeof window !== "undefined") {

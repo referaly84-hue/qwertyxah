@@ -191,6 +191,7 @@ export interface TournamentInvitationRecord {
   respondedAt: string | null;
   declineReason?: string;
   autoAccepted?: boolean;
+  autoDeclined?: boolean;
   travelPlan: {
     mode: TournamentTravelMode;
     hotelTier: CampHotelTier | "camp_hotel";
@@ -242,6 +243,8 @@ export interface CampsTournamentsContext {
   cleanTxt: (s: any, max?: number) => string;
   compName: (id: string) => string;
   getSeasonBreakState?: () => any;
+  invalidateAgg?: () => void;
+  onFixturesScheduleChanged?: (fixtureIds: string[]) => void;
 }
 
 export const CAMP_DESTINATIONS: CampDestinationPreset[] = [
@@ -1828,6 +1831,9 @@ function createTournamentFixture(
 ) {
   const rules = buildTournamentFixtureRuleFields(trn, opts.stageKind, opts.playoffLeg || 1, opts.totalLegs || 1);
   const times = ["13:30", "16:30", "19:30", "21:00"];
+  const rOverride = trn.roundRealDates?.[String(opts.round)] || trn.roundRealDates?.[opts.round] || null;
+  const resolvedRealDate = rOverride?.realDate || opts.date;
+  const resolvedRealTime = rOverride?.realTime || times[opts.slot % times.length];
   const fxObj: any = {
     id: ctx.uid(),
     season: ctx.S(),
@@ -1835,9 +1841,9 @@ function createTournamentFixture(
     round: opts.round,
     date: opts.date,
     gameDate: opts.date,
-    realDate: opts.date,
+    realDate: resolvedRealDate,
     time: times[opts.slot % times.length],
-    realTime: times[opts.slot % times.length],
+    realTime: resolvedRealTime,
     home: opts.home,
     away: opts.away,
     status: "scheduled",
@@ -1853,6 +1859,8 @@ function createTournamentFixture(
     venue: `${trn.city}, ${trn.country}`,
     label: opts.label,
     cupStage: opts.cupStage,
+    ...(rOverride?.realDate || rOverride?.realTime ? { manualSchedule: true } : {}),
+    ...(rOverride?.postponed ? { postponed: true, origRealDate: opts.date } : {}),
     ...(opts.groupId ? { groupId: opts.groupId } : {}),
     ...(opts.playoffTieId ? { playoffTieId: opts.playoffTieId } : {}),
     ...(opts.playoffLeg ? { playoffLeg: opts.playoffLeg } : {}),
@@ -2246,13 +2254,18 @@ function spawnKnockoutRoundMatches(
 
 function generateSwissNextRound(ctx: CampsTournamentsContext, trn: any, nextRound: number, roundDate: string): number {
   const db = ctx.getDb();
-  const standings = computeTournamentStandings(ctx, trn, trn.teamIds || []);
-  const orderedIds = standings.map((r: any) => r.id);
-
-  // Track already-played pairings so Swiss avoids repeats whenever mathematically possible
   const existingFx = (db.fixtures || []).filter(
     (f: any) => f && f.comp === trn.compId && f.season === ctx.S() && f.cupStage === "swiss"
   );
+  if (existingFx.some((f: any) => Number(f.round) === nextRound)) return 0;
+
+  const standings = computeTournamentStandings(ctx, trn, trn.teamIds || []);
+  let orderedIds = standings.map((r: any) => r.id);
+  if (nextRound === 1 && !existingFx.length) {
+    orderedIds = ctx.shuffle([...orderedIds], Math.random);
+  }
+
+  // Track already-played pairings so Swiss avoids repeats whenever mathematically possible
   const playedPairs = new Set<string>();
   for (const f of existingFx) {
     playedPairs.add([f.home, f.away].sort().join("|"));
@@ -2571,6 +2584,598 @@ export function advanceSeasonalTournament(ctx: CampsTournamentsContext, compId: 
   }
 }
 
+export function parseMskDateTimeToMs(mskStr: any): number | null {
+  const s = String(mskStr || "").trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] || "00"}+03:00`);
+  const ms = dt.getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function processExpiredTournamentInvites(ctx: CampsTournamentsContext): number {
+  const db = ctx.getDb();
+  ensureCampsDb(db);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  let closedTournaments = 0;
+  let declinedTotal = 0;
+
+  for (const trn of db.tournaments || []) {
+    if (!trn || !trn.invitesCloseAtMs || trn.invitesClosedProcessed) continue;
+    const closeMs = Number(trn.invitesCloseAtMs);
+    if (!Number.isFinite(closeMs) || now < closeMs) continue;
+
+    let changedThis = 0;
+    for (const inv of Object.values(trn.invitations || {}) as any[]) {
+      if (inv && inv.status === "pending") {
+        inv.status = "declined";
+        inv.respondedAt = nowIso;
+        inv.autoDeclined = true;
+        inv.declineReason = "Заявка закрыта автоматически (срок по МСК истёк)";
+        changedThis++;
+        declinedTotal++;
+        pushClubNotification(db, ctx.uid, inv.teamId, {
+          type: "tournament_invite",
+          subtype: "invite_expired",
+          title: `Приём заявок на «${trn.name}» закрыт`,
+          message: `Время приёма заявок на турнир «${trn.name}» (${trn.invitesCloseAtMsk || ""} МСК) истекло — приглашение автоматически отклонено.`,
+        });
+      }
+    }
+    trn.invitesClosedProcessed = true;
+    trn.invitesClosedAt = nowIso;
+    trn.teamIds = Object.values(trn.invitations || {})
+      .filter((x: any) => x && x.status === "accepted" && ctx.team(x.teamId))
+      .map((x: any) => x.teamId);
+    closedTournaments++;
+    if (changedThis > 0) {
+      trn.lastAutoCloseCount = changedThis;
+    }
+  }
+
+  if (closedTournaments > 0 || declinedTotal > 0) {
+    ctx.save();
+  }
+  return declinedTotal;
+}
+
+export function getTournamentExpectedTotalMatches(trn: any): number {
+  const acceptedCount = Math.max(
+    (trn.teamIds || []).length,
+    Object.values(trn.invitations || {}).filter((x: any) => x?.status === "accepted").length
+  );
+  const invitedCount = Math.max(acceptedCount, Object.keys(trn.invitations || {}).length, 2);
+  const n = trn.status === "inviting" ? invitedCount : Math.max(2, acceptedCount || invitedCount);
+  const { formatType, formatConfig: cfg } = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, n);
+
+  if (formatType === "round_robin_1") return (n * (n - 1)) / 2;
+  if (formatType === "round_robin_2") return n * (n - 1);
+  if (formatType === "league_final") return (n * (n - 1)) / 2 + 1 + (cfg.thirdPlaceMatch && n >= 4 ? 1 : 0);
+  if (formatType === "groups_playoff") {
+    const gc = Math.max(1, Math.min(cfg.groupCount, Math.floor(n / 2)));
+    const base = Math.floor(n / gc);
+    const rem = n % gc;
+    let groupMatches = 0;
+    for (let i = 0; i < gc; i++) {
+      const gn = base + (i < rem ? 1 : 0);
+      groupMatches += ((gn * (gn - 1)) / 2) * cfg.groupLegs;
+    }
+    const qTeams = Math.min(n, gc * cfg.advancePerGroup);
+    const poTies = Math.max(0, qTeams - 1);
+    const finalMatches = 1 + (cfg.thirdPlaceMatch && qTeams >= 4 ? 1 : 0);
+    const nonFinalTies = Math.max(0, poTies - 1);
+    return groupMatches + nonFinalTies * cfg.playoffLegs + finalMatches;
+  }
+  if (formatType === "knockout") {
+    const nonFinalTies = Math.max(0, n - 2);
+    const finalMatches = (n >= 2 ? 1 : 0) + (cfg.thirdPlaceMatch && n >= 4 ? 1 : 0);
+    return nonFinalTies * cfg.playoffLegs + finalMatches;
+  }
+  if (formatType === "swiss") {
+    const perRound = Math.floor(n / 2);
+    let poMatches = 0;
+    if (cfg.swissPlayoffTop > 0 && n >= 4) {
+      const topN = Math.min(cfg.swissPlayoffTop, n >= 8 ? 8 : 4);
+      const nonFinalTies = Math.max(0, topN - 2);
+      const finalMatches = 1 + (cfg.thirdPlaceMatch ? 1 : 0);
+      poMatches = nonFinalTies * cfg.playoffLegs + finalMatches;
+    }
+    return cfg.swissRounds * perRound + poMatches;
+  }
+  return 0;
+}
+
+export function buildTournamentSchedulePlan(ctx: CampsTournamentsContext, trn: any, rawFxList?: any[]) {
+  const db = ctx.getDb();
+  const allFx = (
+    Array.isArray(rawFxList)
+      ? rawFxList
+      : (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S())
+  ).slice();
+
+  const teamCount = Math.max(
+    2,
+    (trn.teamIds || []).length ||
+      Object.values(trn.invitations || {}).filter((x: any) => x?.status === "accepted").length ||
+      Object.keys(trn.invitations || {}).length ||
+      4
+  );
+  const { formatType, formatConfig: cfg } = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, teamCount);
+  const interval = Math.max(1, Number(trn.matchIntervalDays || 3));
+  const roundOverrides = trn.roundRealDates || {};
+
+  const roundMap = new Map<number, any[]>();
+  for (const f of allFx) {
+    const r = Math.max(1, Number(f.round || 1));
+    if (!roundMap.has(r)) roundMap.set(r, []);
+    roundMap.get(r)!.push(f);
+  }
+
+  const getRoundMeta = (rNum: number, defaultGameDate: string, stageHint: string, titleHint: string, expectedMatchesCount: number, drawNote = "") => {
+    const fixtures = (roundMap.get(rNum) || []).slice().sort((a: any, b: any) =>
+      String(a.realTime || a.time || "").localeCompare(String(b.realTime || b.time || "")) || String(a.id).localeCompare(String(b.id))
+    );
+    const ov = roundOverrides[String(rNum)] || roundOverrides[rNum] || null;
+    const firstFx = fixtures.find((f: any) => f.status !== "done") || fixtures[0] || null;
+    const gameDate = firstFx?.gameDate || firstFx?.date || defaultGameDate;
+    const realDate = ov?.realDate || firstFx?.realDate || gameDate;
+    const realTime = ov?.realTime || firstFx?.realTime || firstFx?.time || "";
+    const postponed = !!(ov?.postponed || fixtures.some((f: any) => f.postponed));
+    const doneCount = fixtures.filter((f: any) => f.status === "done").length;
+    const liveCount = fixtures.filter((f: any) => f.status === "live").length;
+    const status =
+      fixtures.length > 0 && doneCount === fixtures.length
+        ? "done"
+        : liveCount > 0
+          ? "live"
+          : fixtures.length > 0
+            ? "scheduled"
+            : "pending_draw";
+    return {
+      round: rNum,
+      title: fixtures[0]?.label ? (formatType === "groups_playoff" && fixtures[0]?.cupStage === "group" ? `${rNum}-й тур (групповой этап)` : titleHint || fixtures[0].label) : titleHint,
+      cupStage: fixtures[0]?.cupStage || stageHint,
+      gameDate,
+      realDate,
+      realTime,
+      postponed,
+      expectedMatchesCount: fixtures.length || expectedMatchesCount,
+      fixturesCount: fixtures.length,
+      doneCount,
+      status,
+      isPendingDraw: fixtures.length === 0,
+      drawNote,
+      fixtureIds: fixtures.map((f: any) => f.id),
+    };
+  };
+
+  const rounds: any[] = [];
+  if (formatType === "swiss") {
+    const perRound = Math.max(1, Math.floor(teamCount / 2));
+    for (let r = 1; r <= cfg.swissRounds; r++) {
+      const defDate = ctx.addDays(trn.startDate, (r - 1) * interval);
+      rounds.push(
+        getRoundMeta(
+          r,
+          defDate,
+          "swiss",
+          `Швейцарский этап · ${r}-й тур`,
+          perRound,
+          r === 1
+            ? "Сформируйте расписание, чтобы определить пары 1-го тура"
+            : `Пары ${r}-го тура сформируются автоматически после завершения ${r - 1}-го тура по текущей таблице (без повторов)`
+        )
+      );
+    }
+    if (cfg.swissPlayoffTop > 0 && teamCount >= 4) {
+      const topN = Math.min(cfg.swissPlayoffTop, teamCount >= 8 ? 8 : 4);
+      let nextR = cfg.swissRounds + 1;
+      const stages = topN === 8 ? ["qf", "sf", "final"] : ["sf", "final"];
+      const stageLabels: Record<string, string> = { qf: "1/4 финала", sf: "1/2 финала", final: "Финал" };
+      const stageMatches: Record<string, number> = { qf: 4, sf: 2, final: cfg.thirdPlaceMatch ? 2 : 1 };
+      for (const st of stages) {
+        const legs = st === "final" && cfg.finalSingleLeg ? 1 : cfg.playoffLegs;
+        for (let leg = 1; leg <= legs; leg++) {
+          const defDate = ctx.addDays(trn.startDate, (nextR - 1) * interval);
+          const lbl = legs === 2 ? `${stageLabels[st]} · ${leg}-й матч` : stageLabels[st];
+          rounds.push(
+            getRoundMeta(
+              nextR,
+              defDate,
+              st,
+              lbl,
+              stageMatches[st],
+              `Этап плей-офф для Топ-${topN} команд по итогам швейцарского этапа`
+            )
+          );
+          nextR++;
+        }
+      }
+    }
+    return rounds;
+  }
+
+  // Other formats: include all generated rounds sorted numerically + upcoming dynamic playoff/final stages
+  const maxSpawned = allFx.reduce((m: number, f: any) => Math.max(m, Number(f.round || 0)), 0);
+  const estTotal = estimateTournamentTotalRounds(formatType, cfg, teamCount);
+  const totalToShow = Math.max(maxSpawned, trn.status === "scheduled" || trn.status === "inviting" ? estTotal : maxSpawned);
+
+  for (let r = 1; r <= totalToShow; r++) {
+    const defDate = ctx.addDays(trn.startDate, (r - 1) * interval);
+    let titleHint = `${r}-й тур`;
+    let stageHint = "league";
+    let drawNote = "";
+    let expCount = Math.max(1, Math.floor(teamCount / 2));
+
+    if (formatType === "league_final" && r > (teamCount % 2 === 0 ? teamCount - 1 : teamCount)) {
+      titleHint = cfg.thirdPlaceMatch ? "Финал и матч за 3-е место" : "Финал";
+      stageHint = "final";
+      expCount = cfg.thirdPlaceMatch && teamCount >= 4 ? 2 : 1;
+      drawNote = "Финалисты определятся автоматически по итогам гладкого этапа";
+    } else if (formatType === "knockout") {
+      stageHint = "playoff";
+      titleHint = r === totalToShow ? (cfg.thirdPlaceMatch ? "Финал и матч за 3-е место" : "Финал") : `Раунд плей-офф ${r}`;
+      drawNote = "Участники следующего раунда определятся после завершения предыдущей стадии";
+    } else if (formatType === "groups_playoff") {
+      const gc = Math.max(1, Math.min(cfg.groupCount, Math.floor(teamCount / 2)));
+      const perG = Math.ceil(teamCount / gc);
+      const gRounds = (perG % 2 === 0 ? perG - 1 : perG) * cfg.groupLegs;
+      if (r <= gRounds) {
+        stageHint = "group";
+        titleHint = `Групповой этап · ${r}-й тур`;
+      } else {
+        stageHint = r === totalToShow ? "final" : "playoff";
+        titleHint = r === totalToShow ? (cfg.thirdPlaceMatch ? "Финал и матч за 3-е место" : "Финал") : `Плей-офф · раунд ${r - gRounds}`;
+        drawNote = "Сетка плей-офф сформируется автоматически после завершения группового этапа";
+      }
+    }
+
+    rounds.push(getRoundMeta(r, defDate, stageHint, titleHint, expCount, drawNote));
+  }
+
+  return rounds;
+}
+
+function packMissingRoundRobinMatches(
+  ctx: CampsTournamentsContext,
+  trn: any,
+  pairings: [string, string][],
+  opts: {
+    startRound: number;
+    startDate: string;
+    interval: number;
+    cupStage: string;
+    stageKind: "group" | "league";
+    groupId?: string;
+    groupName?: string;
+  }
+): number {
+  const db = ctx.getDb();
+  if (!pairings.length) return 0;
+
+  const remaining = ctx.shuffle([...pairings], Math.random);
+  const roundsBuilt: [string, string][][] = [];
+
+  while (remaining.length) {
+    const usedInRound = new Set<string>();
+    const roundPairs: [string, string][] = [];
+    for (let i = 0; i < remaining.length; ) {
+      const [h, a] = remaining[i];
+      if (!usedInRound.has(h) && !usedInRound.has(a)) {
+        roundPairs.push([h, a]);
+        usedInRound.add(h);
+        usedInRound.add(a);
+        remaining.splice(i, 1);
+      } else {
+        i++;
+      }
+    }
+    if (!roundPairs.length && remaining.length) {
+      roundPairs.push(remaining.shift()!);
+    }
+    roundsBuilt.push(roundPairs);
+  }
+
+  let created = 0;
+  roundsBuilt.forEach((pairs, idx) => {
+    const roundNum = opts.startRound + idx;
+    const matchDate = ctx.addDays(opts.startDate, idx * opts.interval);
+    pairs.forEach(([home, away], slot) => {
+      const label = opts.groupName ? `${opts.groupName} · ${roundNum}-й тур` : `${roundNum}-й тур`;
+      const fxObj = createTournamentFixture(ctx, trn, {
+        round: roundNum,
+        date: matchDate,
+        slot,
+        home,
+        away,
+        label,
+        cupStage: opts.cupStage,
+        stageKind: opts.stageKind,
+        groupId: opts.groupId,
+      });
+      db.fixtures.push(fxObj);
+      created++;
+    });
+  });
+  return created;
+}
+
+export function adaptTournamentScheduleAfterMembershipChange(ctx: CampsTournamentsContext, trn: any): {
+  adapted: boolean;
+  mode: string;
+  matchesCreated: number;
+} {
+  const db = ctx.getDb();
+  ensureCampsDb(db);
+  if (!trn || trn.status !== "scheduled") {
+    return { adapted: false, mode: "not_scheduled", matchesCreated: 0 };
+  }
+
+  const acceptedIds = Object.values(trn.invitations || {})
+    .filter((x: any) => x && x.status === "accepted" && ctx.team(x.teamId))
+    .map((x: any) => x.teamId);
+  trn.teamIds = acceptedIds;
+  const acceptedSet = new Set<string>(acceptedIds);
+
+  const { formatType, formatConfig: cfg } = normalizeTournamentFormatConfig(
+    trn.formatType,
+    trn.formatConfig,
+    acceptedIds.length || 2
+  );
+  const fmtMeta = TOURNAMENT_FORMATS.find((f) => f.id === formatType)!;
+
+  const allFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S());
+  const nonScheduledFx = allFx.filter((f: any) => f.status !== "scheduled");
+
+  if (acceptedIds.length < fmtMeta.minTeams) {
+    db.fixtures = (db.fixtures || []).filter((f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled"));
+    if (!nonScheduledFx.length) trn.status = "inviting";
+    ctx.invalidateAgg?.();
+    ctx.save();
+    return { adapted: true, mode: "below_min_teams", matchesCreated: 0 };
+  }
+
+  // Case 1: Nothing has started or finished yet -> cleanest possible full schedule rebuild (preserving roundRealDates!)
+  if (nonScheduledFx.length === 0) {
+    const matchesCreated = generateTournamentSchedule(ctx, trn);
+    trn.scheduleAdaptedAt = new Date().toISOString();
+    ctx.invalidateAgg?.();
+    ctx.save();
+    return { adapted: true, mode: "full_rebuild", matchesCreated };
+  }
+
+  // Case 2: Tournament already has done / live / generating matches -> keep them and adapt remaining scheduled matches
+  const interval = Math.max(1, Number(trn.matchIntervalDays || 3));
+  const maxDate = (list: any[]) =>
+    list.map((f) => String(f.date || "")).filter(Boolean).sort().pop() || trn.startDate;
+  const maxRound = (list: any[]) =>
+    list.reduce((m, f) => Math.max(m, Number(f.round || 0)), 0);
+
+  let created = 0;
+
+  if (formatType === "round_robin_1" || formatType === "round_robin_2" || formatType === "league_final") {
+    const legs: 1 | 2 = formatType === "round_robin_2" ? 2 : 1;
+    // Remove unstarted scheduled league/final fixtures and rebuild missing pairings cleanly
+    db.fixtures = (db.fixtures || []).filter(
+      (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled")
+    );
+    const keptLeagueFx = nonScheduledFx.filter((f: any) => !f.cupStage || f.cupStage === "league");
+    const doneCountByOrdered = new Map<string, number>();
+    const doneCountByUnordered = new Map<string, number>();
+    for (const f of keptLeagueFx) {
+      if (!acceptedSet.has(f.home) || !acceptedSet.has(f.away)) continue;
+      const ok = `${f.home}|${f.away}`;
+      const uk = [f.home, f.away].sort().join("|");
+      doneCountByOrdered.set(ok, (doneCountByOrdered.get(ok) || 0) + 1);
+      doneCountByUnordered.set(uk, (doneCountByUnordered.get(uk) || 0) + 1);
+    }
+
+    const needed: [string, string][] = [];
+    for (let i = 0; i < acceptedIds.length; i++) {
+      for (let j = i + 1; j < acceptedIds.length; j++) {
+        const a = acceptedIds[i];
+        const b = acceptedIds[j];
+        if (legs === 1) {
+          const uk = [a, b].sort().join("|");
+          if ((doneCountByUnordered.get(uk) || 0) < 1) {
+            needed.push(Math.random() < 0.5 ? [a, b] : [b, a]);
+          }
+        } else {
+          if ((doneCountByOrdered.get(`${a}|${b}`) || 0) < 1) needed.push([a, b]);
+          if ((doneCountByOrdered.get(`${b}|${a}`) || 0) < 1) needed.push([b, a]);
+        }
+      }
+    }
+
+    const startRound = maxRound(keptLeagueFx) + 1;
+    const startDate = keptLeagueFx.length ? ctx.addDays(maxDate(keptLeagueFx), interval) : trn.startDate;
+    created = packMissingRoundRobinMatches(ctx, trn, needed, {
+      startRound,
+      startDate,
+      interval,
+      cupStage: "league",
+      stageKind: "league",
+    });
+  } else if (formatType === "groups_playoff") {
+    const poStarted = nonScheduledFx.some((f: any) => ["r32", "r16", "qf", "sf", "final", "third_place"].includes(String(f.cupStage || "")));
+    if (poStarted) {
+      db.fixtures = (db.fixtures || []).filter(
+        (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled" && (!acceptedSet.has(f.home) || !acceptedSet.has(f.away)))
+      );
+    } else {
+      if (!Array.isArray(trn.groups) || !trn.groups.length) {
+        const gc = Math.max(1, Math.min(cfg.groupCount, Math.floor(acceptedIds.length / 2)));
+        const groupLetters = ["A", "B", "C", "D"];
+        trn.groups = Array.from({ length: gc }, (_, idx) => ({
+          id: groupLetters[idx] || String(idx + 1),
+          name: `Группа ${groupLetters[idx] || idx + 1}`,
+          teamIds: [],
+        }));
+      }
+      // Clean removed teams from groups and assign new teams to smallest group
+      const inAnyGroup = new Set<string>();
+      for (const g of trn.groups) {
+        g.teamIds = (g.teamIds || []).filter((id: string) => acceptedSet.has(id));
+        g.teamIds.forEach((id: string) => inAnyGroup.add(id));
+      }
+      for (const tid of acceptedIds) {
+        if (!inAnyGroup.has(tid)) {
+          const targetGroup = trn.groups.slice().sort((a: any, b: any) => (a.teamIds?.length || 0) - (b.teamIds?.length || 0))[0];
+          if (targetGroup) {
+            targetGroup.teamIds.push(tid);
+            inAnyGroup.add(tid);
+          }
+        }
+      }
+
+      db.fixtures = (db.fixtures || []).filter(
+        (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled" && f.cupStage === "group")
+      );
+
+      for (const g of trn.groups) {
+        const keptGroupFx = nonScheduledFx.filter((f: any) => f.cupStage === "group" && f.groupId === g.id);
+        const doneByOrdered = new Map<string, number>();
+        const doneByUnordered = new Map<string, number>();
+        for (const f of keptGroupFx) {
+          if (!acceptedSet.has(f.home) || !acceptedSet.has(f.away)) continue;
+          doneByOrdered.set(`${f.home}|${f.away}`, (doneByOrdered.get(`${f.home}|${f.away}`) || 0) + 1);
+          const uk = [f.home, f.away].sort().join("|");
+          doneByUnordered.set(uk, (doneByUnordered.get(uk) || 0) + 1);
+        }
+        const needed: [string, string][] = [];
+        const gIds: string[] = g.teamIds || [];
+        for (let i = 0; i < gIds.length; i++) {
+          for (let j = i + 1; j < gIds.length; j++) {
+            const a = gIds[i];
+            const b = gIds[j];
+            if (cfg.groupLegs === 1) {
+              if ((doneByUnordered.get([a, b].sort().join("|")) || 0) < 1) {
+                needed.push(Math.random() < 0.5 ? [a, b] : [b, a]);
+              }
+            } else {
+              if ((doneByOrdered.get(`${a}|${b}`) || 0) < 1) needed.push([a, b]);
+              if ((doneByOrdered.get(`${b}|${a}`) || 0) < 1) needed.push([b, a]);
+            }
+          }
+        }
+        const startRound = maxRound(keptGroupFx) + 1;
+        const startDate = keptGroupFx.length ? ctx.addDays(maxDate(keptGroupFx), interval) : trn.startDate;
+        created += packMissingRoundRobinMatches(ctx, trn, needed, {
+          startRound,
+          startDate,
+          interval,
+          cupStage: "group",
+          stageKind: "group",
+          groupId: g.id,
+          groupName: g.name,
+        });
+      }
+    }
+  } else if (formatType === "swiss") {
+    // Remove scheduled fixtures involving removed teams
+    db.fixtures = (db.fixtures || []).filter(
+      (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled" && (!acceptedSet.has(f.home) || !acceptedSet.has(f.away)))
+    );
+    const swissFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S() && f.cupStage === "swiss");
+    const poFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S() && ["r32", "r16", "qf", "sf", "final", "third_place"].includes(String(f.cupStage || "")));
+    if (!poFx.length && swissFx.length) {
+      const curRound = maxRound(swissFx);
+      const curRoundFx = swissFx.filter((f: any) => Number(f.round) === curRound);
+      const anyCurStarted = curRoundFx.some((f: any) => f.status !== "scheduled");
+
+      if (!anyCurStarted) {
+        // Undo any bye from curRound before re-pairing curRound
+        const hadMatchInCur = new Set<string>();
+        curRoundFx.forEach((f: any) => {
+          hadMatchInCur.add(f.home);
+          hadMatchInCur.add(f.away);
+        });
+        if (trn.swissByes) {
+          for (const [tid, cnt] of Object.entries(trn.swissByes)) {
+            if (Number(cnt) > 0 && !hadMatchInCur.has(tid)) {
+              trn.swissByes[tid] = Math.max(0, Number(cnt) - 1);
+            }
+          }
+        }
+        const roundDate = curRoundFx[0]?.date || ctx.addDays(trn.startDate, (curRound - 1) * interval);
+        db.fixtures = (db.fixtures || []).filter(
+          (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.cupStage === "swiss" && Number(f.round) === curRound && f.status === "scheduled")
+        );
+        created += generateSwissNextRound(ctx, trn, curRound, roundDate);
+      } else {
+        // Current round already partly started: pair any idle newly accepted team against a bye team (or another idle team)
+        const activeInCur = new Set<string>();
+        curRoundFx.forEach((f: any) => {
+          activeInCur.add(f.home);
+          activeInCur.add(f.away);
+        });
+        const idleAccepted = acceptedIds.filter((id) => !activeInCur.has(id));
+        if (idleAccepted.length >= 2) {
+          const roundDate = curRoundFx[0]?.date || ctx.addDays(trn.startDate, (curRound - 1) * interval);
+          for (let i = 0; i + 1 < idleAccepted.length; i += 2) {
+            const h = idleAccepted[i];
+            const a = idleAccepted[i + 1];
+            if (trn.swissByes?.[h] > 0) trn.swissByes[h]--;
+            if (trn.swissByes?.[a] > 0) trn.swissByes[a]--;
+            const fxObj = createTournamentFixture(ctx, trn, {
+              round: curRound,
+              date: roundDate,
+              slot: curRoundFx.length + i,
+              home: h,
+              away: a,
+              label: `Швейцарский этап · ${curRound}-й тур`,
+              cupStage: "swiss",
+              stageKind: "swiss",
+            });
+            db.fixtures.push(fxObj);
+            created++;
+          }
+        }
+      }
+    }
+  } else if (formatType === "knockout") {
+    db.fixtures = (db.fixtures || []).filter(
+      (f: any) => !(f.comp === trn.compId && f.season === ctx.S() && f.status === "scheduled" && (!acceptedSet.has(f.home) || !acceptedSet.has(f.away)))
+    );
+    const curFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === ctx.S());
+    const minRound = curFx.reduce((m: number, f: any) => Math.min(m, Number(f.round || 1)), 99);
+    const r1Fx = curFx.filter((f: any) => Number(f.round) === (minRound === 99 ? 1 : minRound));
+    const inCurBracket = new Set<string>([...(trn.knockoutByes || [])]);
+    curFx.forEach((f: any) => {
+      inCurBracket.add(f.home);
+      inCurBracket.add(f.away);
+    });
+    trn.knockoutByes = (trn.knockoutByes || []).filter((id: string) => acceptedSet.has(id));
+    const unassigned = acceptedIds.filter((id) => !inCurBracket.has(id));
+    for (const tid of unassigned) {
+      if (trn.knockoutByes.length > 0) {
+        const opp = trn.knockoutByes.shift()!;
+        const stageCode = r1Fx[0]?.cupStage || "qf";
+        const stageLbl = r1Fx[0]?.label?.split(" · ")[0] || "Плей-офф";
+        created += spawnKnockoutRoundMatches(ctx, trn, {
+          pairs: [[opp, tid]],
+          roundNum: minRound === 99 ? 1 : minRound,
+          startDate: r1Fx[0]?.date || trn.startDate,
+          cupStage: stageCode,
+          stageLabel: stageLbl,
+          totalLegs: cfg.playoffLegs,
+          intervalDays: interval,
+        });
+      } else {
+        trn.knockoutByes.push(tid);
+      }
+    }
+  }
+
+  trn.scheduleAdaptedAt = new Date().toISOString();
+  ctx.invalidateAgg?.();
+  ctx.save();
+  advanceSeasonalTournament(ctx, trn.compId);
+  return { adapted: true, mode: "incremental_adapt", matchesCreated: created };
+}
+
 export function generateTournamentSchedule(ctx: CampsTournamentsContext, trn: any) {
   const db = ctx.getDb();
   const acceptedIds = Object.values(trn.invitations || {})
@@ -2741,8 +3346,21 @@ export function getClubCampsSummary(ctx: CampsTournamentsContext, tid: string) {
 }
 
 export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTournamentsContext) {
+  let _inviteSweepTimerStarted = false;
+  if (!_inviteSweepTimerStarted) {
+    _inviteSweepTimerStarted = true;
+    setInterval(() => {
+      try {
+        processExpiredTournamentInvites(ctx);
+      } catch {
+        // non-fatal background sweep
+      }
+    }, 15000).unref?.();
+  }
+
   // Club: full camps & tournament invitations hub
   app.get("/api/club/camps", ctx.needClub, (req: any, res: Response) => {
+    processExpiredTournamentInvites(ctx);
     const db = ctx.getDb();
     ensureCampsDb(db);
     const tid = req.tid;
@@ -2794,6 +3412,9 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
           prizePool: Number(trn.prizePool || 0),
           description: trn.description || "",
           status: trn.status || "inviting",
+          invitesCloseAtMsk: trn.invitesCloseAtMsk || null,
+          invitesCloseAtMs: trn.invitesCloseAtMs || null,
+          invitesClosedProcessed: !!trn.invitesClosedProcessed,
           invitation: inv,
           previewTravel: {
             originCity: previewQuote.originCity,
@@ -3102,17 +3723,31 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
   // Club: accept tournament invitation & pay for travel
   app.post("/api/club/tournaments/:id/accept", ctx.needClub, (req: any, res: Response) => {
     try {
+      processExpiredTournamentInvites(ctx);
       const db = ctx.getDb();
       ensureCampsDb(db);
       const tid = req.tid;
       const t = ctx.team(tid);
       const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
       if (!trn) return ctx.fail(res, "Турнир не найден", 404);
+      if (trn.status === "finished") return ctx.fail(res, "Турнир уже завершён", 400);
 
       const inv: TournamentInvitationRecord | undefined = trn.invitations?.[tid];
       if (!inv) {
         return ctx.fail(res, "Ваш клуб не приглашён на этот турнир", 403);
       }
+      if (
+        inv.status !== "accepted" &&
+        trn.invitesCloseAtMs &&
+        Date.now() >= Number(trn.invitesCloseAtMs)
+      ) {
+        return ctx.fail(
+          res,
+          `Срок приёма заявок по МСК (${trn.invitesCloseAtMsk || ""}) уже истёк — заявка закрыта`,
+          400
+        );
+      }
+      const wasAcceptedBefore = inv.status === "accepted";
 
       const q = quoteTournamentTravel(ctx, trn, tid, req.body || {});
       const prevPaid = Number(inv.travelPlan?.paidAmount || 0);
@@ -3151,6 +3786,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
       inv.status = "accepted";
       inv.respondedAt = nowIso;
       inv.declineReason = undefined;
+      inv.autoDeclined = false;
       inv.travelPlan = {
         mode: q.mode,
         hotelTier: q.hotelTier,
@@ -3174,17 +3810,24 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         .filter((x: any) => x?.status === "accepted")
         .map((x: any) => x.teamId);
 
+      let scheduleAdapted = false;
+      let adaptResult: any = null;
+      if (!wasAcceptedBefore && trn.status === "scheduled") {
+        adaptResult = adaptTournamentScheduleAfterMembershipChange(ctx, trn);
+        scheduleAdapted = !!adaptResult?.adapted;
+      }
+
       pushClubNotification(db, ctx.uid, tid, {
         type: "tournament_invite",
         subtype: "tournament_accepted",
         title: `Участие в турнире «${trn.name}» подтверждено`,
-        message: `Клуб принял приглашение на турнир в г. ${trn.city} (${trn.startDate}—${trn.endDate}). Оформлен выезд (${q.hotelName}), списано €${deltaCost.toLocaleString("ru-RU")}.`,
+        message: `Клуб принял приглашение на турнир в г. ${trn.city} (${trn.startDate}—${trn.endDate}). Оформлен выезд (${q.hotelName}), списано €${deltaCost.toLocaleString("ru-RU")}.${scheduleAdapted ? " Расписание турнира автоматически перестроено с учётом вашего клуба." : ""}`,
         amount: -deltaCost,
         formattedAmount: deltaCost > 0 ? `-€${deltaCost.toLocaleString("ru-RU")}` : "€0",
       });
 
       ctx.save();
-      res.json({ ok: 1, tournament: trn, invitation: inv, budget: t.budget });
+      res.json({ ok: 1, tournament: trn, invitation: inv, budget: t.budget, scheduleAdapted, adaptResult });
     } catch (err: any) {
       return ctx.fail(res, err?.message || "Ошибка подтверждения участия в турнире", 400);
     }
@@ -3218,6 +3861,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
   // Admin: generate or regenerate schedule for accepted teams
   app.post("/api/admin/tournament/:id/generate", ctx.admin, (req: any, res: Response) => {
     try {
+      processExpiredTournamentInvites(ctx);
       const db = ctx.getDb();
       ensureCampsDb(db);
       const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
@@ -3229,6 +3873,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         trn.formatConfig = norm.formatConfig;
       }
       const count = generateTournamentSchedule(ctx, trn);
+      ctx.invalidateAgg?.();
       ctx.save();
       res.json({ ok: 1, tournament: trn, matchesCreated: count });
     } catch (err: any) {
@@ -3244,11 +3889,171 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
       const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
       if (!trn) return ctx.fail(res, "Турнир не найден", 404);
       advanceSeasonalTournament(ctx, trn.compId);
+      ctx.invalidateAgg?.();
       ctx.save();
       res.json({ ok: 1, tournament: trn });
     } catch (err: any) {
       return ctx.fail(res, err?.message || "Ошибка перехода к следующему этапу", 400);
     }
+  });
+
+  // Admin: quickly shift tournament round (or all rounds) real MSK date / time
+  app.post("/api/admin/tournament/:id/round-schedule", ctx.admin, (req: any, res: Response) => {
+    try {
+      const db = ctx.getDb();
+      ensureCampsDb(db);
+      const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
+      if (!trn) return ctx.fail(res, "Турнир не найден", 404);
+
+      const roundRaw = req.body?.round;
+      const realDate = req.body?.realDate ? String(req.body.realDate).trim() : "";
+      const shiftDays = req.body?.shiftDays !== undefined && req.body?.shiftDays !== null && req.body?.shiftDays !== "" ? Number(req.body.shiftDays) : null;
+      const realTimeRaw = req.body?.realTime ? String(req.body.realTime).trim() : "";
+      const hasPostponedFlag = req.body?.postponed !== undefined;
+      const postponedFlag = !!req.body?.postponed;
+
+      if (realDate && !/^\d{4}-\d{2}-\d{2}$/.test(realDate)) {
+        return ctx.fail(res, "Укажите корректную реальную дату (ГГГГ-ММ-ДД)", 400);
+      }
+      let normalizedTime = "";
+      if (realTimeRaw) {
+        if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(realTimeRaw)) {
+          return ctx.fail(res, "Укажите время МСК в формате ЧЧ:ММ", 400);
+        }
+        const [hh, mm] = realTimeRaw.split(":");
+        normalizedTime = `${hh.padStart(2, "0")}:${mm}`;
+      }
+      if (!realDate && shiftDays === null && !normalizedTime && !hasPostponedFlag) {
+        return ctx.fail(res, "Укажите новую дату, сдвиг в днях или время тура", 400);
+      }
+
+      trn.roundRealDates ||= {};
+      const plan = buildTournamentSchedulePlan(ctx, trn);
+      const allRoundNums = plan.map((r: any) => Number(r.round));
+      const targetRounds: number[] =
+        roundRaw === "all"
+          ? allRoundNums
+          : [Number(roundRaw)].filter((n) => Number.isFinite(n) && n >= 1);
+
+      if (!targetRounds.length) {
+        return ctx.fail(res, "Не указан тур турнира для переноса", 400);
+      }
+
+      const changedIds: string[] = [];
+      let updatedFixtures = 0;
+
+      for (const rNum of targetRounds) {
+        const planRow = plan.find((x: any) => Number(x.round) === rNum);
+        const curOv = trn.roundRealDates[String(rNum)] || {};
+        const currentRealDate = curOv.realDate || planRow?.realDate || trn.startDate;
+        const nextRealDate =
+          shiftDays !== null && Number.isFinite(shiftDays)
+            ? ctx.addDays(currentRealDate, Math.round(shiftDays))
+            : realDate || currentRealDate;
+
+        const nextOv: any = {
+          ...curOv,
+          realDate: nextRealDate,
+        };
+        if (normalizedTime) nextOv.realTime = normalizedTime;
+        if (hasPostponedFlag) nextOv.postponed = postponedFlag;
+        trn.roundRealDates[String(rNum)] = nextOv;
+
+        const roundFx = (db.fixtures || []).filter(
+          (f: any) => f && f.comp === trn.compId && f.season === ctx.S() && Number(f.round) === rNum && f.status !== "done"
+        );
+        for (const f of roundFx) {
+          const prevDate = f.realDate || f.date;
+          if (!f.realTime && f.time) f.realTime = f.time;
+          f.realDate = nextRealDate;
+          if (normalizedTime) f.realTime = normalizedTime;
+          f.manualSchedule = true;
+          if (hasPostponedFlag) {
+            f.postponed = postponedFlag;
+            if (f.postponed) {
+              f.postponedAt = Date.now();
+              if (!f.origRealDate) f.origRealDate = prevDate;
+            } else {
+              delete f.postponedAt;
+            }
+          }
+          f.noAuto = false;
+          f.err = "";
+          f.autoRetries = 0;
+          f.autoRetryAt = 0;
+          changedIds.push(f.id);
+          updatedFixtures++;
+        }
+      }
+
+      ctx.invalidateAgg?.();
+      ctx.save();
+      if (changedIds.length) ctx.onFixturesScheduleChanged?.(changedIds);
+      res.json({
+        ok: 1,
+        updatedRounds: targetRounds,
+        updatedFixtures,
+        roundRealDates: trn.roundRealDates,
+        scheduleRounds: buildTournamentSchedulePlan(ctx, trn),
+      });
+    } catch (err: any) {
+      return ctx.fail(res, err?.message || "Ошибка переноса тура турнира", 400);
+    }
+  });
+
+  // Admin: set/clear MSK auto-close deadline for pending invites, or force-close pending now
+  app.post("/api/admin/tournament/:id/invite-deadline", ctx.admin, (req: any, res: Response) => {
+    const db = ctx.getDb();
+    ensureCampsDb(db);
+    const trn = (db.tournaments || []).find((x: any) => x.id === req.params.id);
+    if (!trn) return ctx.fail(res, "Турнир не найден", 404);
+
+    if (req.body?.closeNow) {
+      const nowIso = new Date().toISOString();
+      let closedCount = 0;
+      for (const inv of Object.values(trn.invitations || {}) as any[]) {
+        if (inv && inv.status === "pending") {
+          inv.status = "declined";
+          inv.respondedAt = nowIso;
+          inv.autoDeclined = true;
+          inv.declineReason = "Заявки закрыты администратором";
+          closedCount++;
+          pushClubNotification(db, ctx.uid, inv.teamId, {
+            type: "tournament_invite",
+            subtype: "invite_expired",
+            title: `Приём заявок на «${trn.name}» закрыт`,
+            message: `Администратор закрыл приём заявок на турнир «${trn.name}» — ожидающее приглашение отклонено.`,
+          });
+        }
+      }
+      trn.invitesClosedProcessed = true;
+      trn.invitesClosedAt = nowIso;
+      trn.teamIds = Object.values(trn.invitations || {})
+        .filter((x: any) => x?.status === "accepted" && ctx.team(x.teamId))
+        .map((x: any) => x.teamId);
+      ctx.save();
+      return res.json({ ok: 1, closedCount, tournament: trn });
+    }
+
+    const rawMsk = String(req.body?.invitesCloseAtMsk || "").trim();
+    if (!rawMsk) {
+      trn.invitesCloseAtMsk = null;
+      trn.invitesCloseAtMs = null;
+      trn.invitesClosedProcessed = false;
+      ctx.save();
+      return res.json({ ok: 1, tournament: trn });
+    }
+
+    const ms = parseMskDateTimeToMs(rawMsk);
+    if (!ms) {
+      return ctx.fail(res, "Укажите корректную дату и время закрытия заявок по МСК", 400);
+    }
+    trn.invitesCloseAtMsk = rawMsk.replace(" ", "T").slice(0, 16);
+    trn.invitesCloseAtMs = ms;
+    trn.invitesClosedProcessed = false;
+    processExpiredTournamentInvites(ctx);
+    ctx.save();
+    res.json({ ok: 1, tournament: trn });
   });
 
   // Admin: invite more clubs to an existing tournament
@@ -3261,6 +4066,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
     const autoAcceptUnowned = req.body?.autoAcceptUnowned !== false;
     const nowIso = new Date().toISOString();
     let added = 0;
+    let addedAccepted = 0;
     for (const tid of ids) {
       if (trn.invitations[tid]) continue;
       const owned = ctx.isClubOwned(tid);
@@ -3273,6 +4079,7 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
         autoAccepted: auto,
         travelPlan: null,
       };
+      if (auto) addedAccepted++;
       if (!auto) {
         pushClubNotification(db, ctx.uid, tid, {
           type: "tournament_invite",
@@ -3286,8 +4093,12 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
     trn.teamIds = Object.values(trn.invitations)
       .filter((x: any) => x?.status === "accepted")
       .map((x: any) => x.teamId);
+    let adaptResult: any = null;
+    if (addedAccepted > 0 && trn.status === "scheduled") {
+      adaptResult = adaptTournamentScheduleAfterMembershipChange(ctx, trn);
+    }
     ctx.save();
-    res.json({ ok: 1, added, tournament: trn });
+    res.json({ ok: 1, added, adaptResult, tournament: trn });
   });
 
   // Admin: override a club's invitation status (or remove from tournament)
@@ -3298,24 +4109,66 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
     if (!trn) return ctx.fail(res, "Турнир не найден", 404);
     const tid = String(req.body?.teamId || "");
     const status = String(req.body?.status || "");
-    if (!ctx.team(tid)) return ctx.fail(res, "Клуб не найден", 404);
+    const t = ctx.team(tid);
+    if (!t) return ctx.fail(res, "Клуб не найден", 404);
+
+    const prevInv = trn.invitations?.[tid];
+    const hasPlayedMatches = (db.fixtures || []).some(
+      (f: any) => f && f.comp === trn.compId && f.season === ctx.S() && f.status !== "scheduled" && (f.home === tid || f.away === tid)
+    );
+    const maybeRefundTravel = () => {
+      const paid = Number(prevInv?.travelPlan?.paidAmount || 0);
+      if (paid > 0 && !hasPlayedMatches) {
+        const prevBudget = Number(t.budget || 0);
+        t.budget = prevBudget + paid;
+        if (!Array.isArray(db.budgetHistory)) db.budgetHistory = [];
+        db.budgetHistory.push({
+          id: ctx.uid(),
+          teamId: t.id,
+          teamName: t.name,
+          amount: paid,
+          prevBudget,
+          newBudget: t.budget,
+          type: "tournament_travel",
+          typeLabel: "Возврат за выезд на турнир",
+          description: `Возврат стоимости выезда после исключения/смены статуса на турнире «${trn.name}»: +€${paid.toLocaleString("ru-RU")}`,
+          date: new Date().toISOString(),
+        });
+        if (prevInv) prevInv.travelPlan = null;
+      }
+    };
+
     if (status === "remove") {
+      maybeRefundTravel();
       delete trn.invitations[tid];
     } else if (["pending", "accepted", "declined"].includes(status)) {
-      const prev = trn.invitations[tid] || { teamId: tid, invitedAt: new Date().toISOString(), travelPlan: null };
+      if (status !== "accepted") {
+        maybeRefundTravel();
+      }
+      const prev = prevInv || { teamId: tid, invitedAt: new Date().toISOString(), travelPlan: null };
       trn.invitations[tid] = {
         ...prev,
         status: status as TournamentInviteStatus,
         respondedAt: status === "pending" ? null : new Date().toISOString(),
+        autoAccepted: status === "accepted" ? prev.autoAccepted ?? true : prev.autoAccepted,
+        autoDeclined: false,
+        ...(status === "accepted" ? { declineReason: undefined } : {}),
       };
     } else {
       return ctx.fail(res, "Некорректный статус", 400);
     }
+
     trn.teamIds = Object.values(trn.invitations)
       .filter((x: any) => x?.status === "accepted")
       .map((x: any) => x.teamId);
+
+    let adaptResult: any = null;
+    if (trn.status === "scheduled" && req.body?.adaptSchedule !== false) {
+      adaptResult = adaptTournamentScheduleAfterMembershipChange(ctx, trn);
+    }
+
     ctx.save();
-    res.json({ ok: 1, tournament: trn });
+    res.json({ ok: 1, adaptResult, tournament: trn });
   });
 
   // Admin: overview of all clubs' camps
