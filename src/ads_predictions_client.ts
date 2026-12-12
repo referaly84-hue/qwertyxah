@@ -4421,7 +4421,7 @@ function renderPredictionsContent(app: HTMLElement, data: any) {
         ${(() => {
           const mo = data.mgramOffer || {
             blockKey: 'coins_mgram',
-            rewardCoins: 3,
+            rewardCoins: 4,
             views: 0,
             enabled: data.mgram?.enabled !== false,
           };
@@ -4438,7 +4438,7 @@ function renderPredictionsContent(app: HTMLElement, data: any) {
                   <div class="coin-offer-meta">Без ограничений · пауза 2с</div>
                 </div>
               </div>
-              <span class="coin-offer-reward">+${Number(mo.rewardCoins || 3)} мон.</span>
+              <span class="coin-offer-reward">+${Number(mo.rewardCoins || 4)} мон.</span>
             </div>
             <div class="coin-offer-foot">
               <div class="coin-offer-track"><div class="coin-offer-fill" style="width:100%"></div></div>
@@ -4585,7 +4585,7 @@ function renderPredictionsContent(app: HTMLElement, data: any) {
       predMgramBtn.disabled = true;
       predMgramBtn.dataset.busy = '1';
       try {
-        const coinsReward = Number(data.mgramOffer?.rewardCoins || 3);
+        const coinsReward = Number(data.mgramOffer?.rewardCoins || 4);
         const adRes = await runMgramBlock(
           'coins_mgram',
           `MGRAM · Пополнение (+${coinsReward} мон.)`,

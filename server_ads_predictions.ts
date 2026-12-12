@@ -4465,7 +4465,7 @@ function executeCoinsCredit(
   opts?: { isMgram?: boolean }
 ): { ok: true; coinsAdded: number; coins: number; message: string } | { ok: false; error: string } {
   const db = ctx.getDb();
-  const rewardMap: Record<string, number> = { coins_short: 1, coins_banner: 2, coins_long: 3, coins_mgram: 3 };
+  const rewardMap: Record<string, number> = { coins_short: 1, coins_banner: 2, coins_long: 3, coins_mgram: 4 };
   const reward = rewardMap[blockKey];
   if (!reward) return { ok: false, error: 'Неверный тип рекламы для получения монет' };
 
@@ -7814,7 +7814,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
           blockKey: 'coins_mgram',
           label: 'MGRAM · Безлимит',
           durationHint: 'без ограничений',
-          rewardCoins: 3,
+          rewardCoins: 4,
           unlimited: true,
           views: mgramViewsTotal,
           configured: mg.configured,
@@ -7836,7 +7836,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
   app.post('/api/predictions/earn-coins', (req: any, res) => {
     const db = ctx.getDb();
     const blockKey = String(req.body?.blockKey || '').trim() as 'coins_short' | 'coins_banner' | 'coins_long' | 'coins_mgram';
-    const rewardMap: Record<string, number> = { coins_short: 1, coins_banner: 2, coins_long: 3, coins_mgram: 3 };
+    const rewardMap: Record<string, number> = { coins_short: 1, coins_banner: 2, coins_long: 3, coins_mgram: 4 };
     const reward = rewardMap[blockKey];
     const actor = resolveActor(req);
     if (!reward) {
@@ -8610,6 +8610,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         case 'sponsor_long': return '+€1 000 (95% · 10/цикл)';
         case 'sponsor_short': return '+€500 (95% · 10/цикл)';
         case 'sponsor_banner': return '+€250 (95% · 10/цикл)';
+        case 'sponsor_mgram': return '+€1 000 (MGRAM · безлимит)';
         case 'rfs_bonus': return '+€1 000';
         case 'friendly_request': return 'Заявка (9/пауза)';
         case 'friendly_accept': return 'Приём заявки';
@@ -8618,6 +8619,7 @@ export function registerAdsAndPredictionsRoutes(app: Express, ctx: AdServerConte
         case 'coins_short': return '+1 монета';
         case 'coins_banner': return '+2 монеты';
         case 'coins_long': return '+3 монеты';
+        case 'coins_mgram': return '+4 монеты (MGRAM · безлимит)';
         case 'nt_propose_player': return 'Игрок в сборную';
         case 'nt_vote_player': return '+1 голос игроку';
         case 'nt_propose_opp': return 'Соперник сборной';

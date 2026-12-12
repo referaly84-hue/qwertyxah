@@ -13275,8 +13275,7 @@ function load() {
       PG_STATE = null;
     } else if (pgActive) db = seed();
     else if (!fs3.existsSync(DB_FILE)) {
-      db = emptyDb();
-      return;
+      db = seed();
     } else {
       db = JSON.parse(fs3.readFileSync(DB_FILE, "utf8"));
     }

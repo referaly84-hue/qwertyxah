@@ -11078,9 +11078,12 @@ async function pgClub(app) {
     if (CLUB_TID) {
       try { localStorage.setItem('rpl_club_tid', CLUB_TID); } catch (e) {}
     }
-  } else if (S.me.role === 'admin' && !CLUB_TID) {
-    const t = (S.st?.teams || []).filter(t => t.comp === 'rpl');
-    CLUB_TID = t[0]?.id || '';
+  } else if (S.me.role === 'admin') {
+    const teamsAll = S.st?.teams || [];
+    if (!CLUB_TID || (teamsAll.length && !teamsAll.some(t => t.id === CLUB_TID))) {
+      const t = teamsAll.filter(t => t.comp === 'rpl');
+      CLUB_TID = t[0]?.id || teamsAll[0]?.id || '';
+    }
   }
   let q = CLUB_TID ? '?teamId=' + encodeURIComponent(CLUB_TID) : '';
   let c;
@@ -11099,6 +11102,29 @@ async function pgClub(app) {
       } catch (x2) {
         if (rSeq !== ROUTE_SEQ || clubSeq !== CLUB_RENDER_SEQ || !app.isConnected) return;
         app.innerHTML = `<div class="panel warn">${e(x2.message)}</div>`;
+        return;
+      }
+    } else if (S.me.role === 'admin') {
+      try {
+        const freshState = await api(getStateApiUrl());
+        if (rSeq !== ROUTE_SEQ || clubSeq !== CLUB_RENDER_SEQ || !app.isConnected) return;
+        if (freshState) S.st = freshState;
+      } catch (e) {}
+      const teamsAll = S.st?.teams || [];
+      const fallbackTid = teamsAll.find(t => t.comp === 'rpl')?.id || teamsAll[0]?.id || '';
+      if (fallbackTid && fallbackTid !== CLUB_TID) {
+        CLUB_TID = fallbackTid;
+        q = '?teamId=' + encodeURIComponent(CLUB_TID);
+        try {
+          c = await api('/club' + q);
+          if (rSeq !== ROUTE_SEQ || clubSeq !== CLUB_RENDER_SEQ || !app.isConnected) return;
+        } catch (x2) {
+          if (rSeq !== ROUTE_SEQ || clubSeq !== CLUB_RENDER_SEQ || !app.isConnected) return;
+          app.innerHTML = `<div class="panel warn">${e(x2.message)}</div>`;
+          return;
+        }
+      } else {
+        app.innerHTML = `<div class="panel warn">${e(teamsAll.length ? x.message : 'В базе данных пока нет клубов. Проверьте раздел «Админка».')}</div>`;
         return;
       }
     } else {
