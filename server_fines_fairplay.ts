@@ -481,7 +481,7 @@ function detectMatchStakesAndTension(db: any, f: any, m: any, events: any[]) {
 }
 
 export function processMatchFinesAndFairPlay(ctx: FinesFairPlayContext, f: any, m: any) {
-  if (!f || !m || f.comp === "friendly_match" || f.comp === "intra" || f.comp === "national" || f.comp === "national_u21") return;
+  if (!f || !m || f.comp === "friendly_match" || f.comp === "intra" || f.comp === "national" || f.comp === "national_u21" || String(f.comp || "").startsWith("tournament_")) return;
   const db = ctx.getDb();
   ensureFinesDb(db);
   if (db.clubFinesProcessed[f.id]) return;
@@ -661,17 +661,33 @@ export function computeFairPlayStandings(ctx: FinesFairPlayContext, compFilter?:
   const db = ctx.getDb();
   ensureFinesDb(db);
   const curS = seasonOverride || ctx.S();
+  const isTrnFilter = typeof compFilter === "string" && compFilter.startsWith("tournament_");
 
-  const teams = (db.teams || []).filter((t: any) => !compFilter || compFilter === "all" || t.comp === compFilter);
+  let teams: any[] = [];
+  if (isTrnFilter) {
+    const trn = (db.tournaments || []).find((x: any) => x && (x.compId === compFilter || `tournament_${x.id}` === compFilter));
+    const idSet = new Set<string>(Array.isArray(trn?.teamIds) ? trn.teamIds : []);
+    for (const fx of db.fixtures || []) {
+      if (fx && fx.comp === compFilter && (!fx.season || fx.season === curS)) {
+        if (fx.home) idSet.add(fx.home);
+        if (fx.away) idSet.add(fx.away);
+      }
+    }
+    teams = (db.teams || []).filter((t: any) => t && idSet.has(t.id));
+  } else {
+    teams = (db.teams || []).filter((t: any) => !compFilter || compFilter === "all" || t.comp === compFilter);
+  }
   const finesAll: ClubFineRecord[] = (db.clubFines || []).filter(
-    (x: ClubFineRecord) => !x.revoked && (!x.season || x.season === curS)
+    (x: ClubFineRecord) => !x.revoked && (!x.season || x.season === curS) && (!isTrnFilter ? !String(x.comp || "").startsWith("tournament_") : x.comp === compFilter)
   );
-  const adjAll: FairPlayAdjustment[] = (db.clubFairPlayAdjustments || []).filter(
-    (x: FairPlayAdjustment) => !x.season || x.season === curS
-  );
-  const doneFixtures = (db.fixtures || []).filter(
-    (f: any) => f.status === "done" && f.comp !== "friendly_match" && f.comp !== "intra" && f.comp !== "national" && f.comp !== "national_u21" && (!f.season || f.season === curS)
-  );
+  const adjAll: FairPlayAdjustment[] = isTrnFilter
+    ? []
+    : (db.clubFairPlayAdjustments || []).filter((x: FairPlayAdjustment) => !x.season || x.season === curS);
+  const doneFixtures = (db.fixtures || []).filter((f: any) => {
+    if (!f || f.status !== "done" || (f.season && f.season !== curS)) return false;
+    if (isTrnFilter) return f.comp === compFilter;
+    return f.comp !== "friendly_match" && f.comp !== "intra" && f.comp !== "national" && f.comp !== "national_u21" && !String(f.comp || "").startsWith("tournament_");
+  });
 
   const fineMap: Record<string, { count: number; totalAmount: number; fpPenalty: number; fanCount: number }> = {};
   for (const fn of finesAll) {

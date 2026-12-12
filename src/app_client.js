@@ -3829,7 +3829,7 @@ function route() {
     obs = new MutationObserver(() => cancelLoader());
     obs.observe(app, { childList: true });
   }
-  const R = { '': pgHome, undefined: pgHome, table: pgTable, fixtures: pgFixtures, tournaments: async (app, a) => (await ensureCamps()).renderPublicTournamentsPage(app, a, { api, act, e, fmtD, teamLogo, teamName, toast, getTeams: () => S.st?.teams || [], isAdmin: () => S.me?.role === 'admin' }), match: pgMatch, draw: pgDraw, leaders: (app, a) => pgLeaders(app, a), transfers: pgTransfers, 'fair-play': (app) => pgLeaders(app, 'fairplay'), predictions: async (app) => (await ensureExt()).renderPredictionsPage(app), tv: async (app) => (await ensureMatchTv()).renderMatchTvPage(app), national: pgNational, stadiums: async (app, a) => (await ensureStadiums()).renderStadiumsPage(app, a), 'peoples-rating': (app) => pgLeaders(app, 'peoples'), weather: (app, a, b) => { if (S.me?.role !== 'admin') { location.hash = '#/'; return pgHome(app); } return pgWeather(app, a, b); }, regulations: pgHome, club: pgClub, admin: pgAdmin, login: pgLogin, team: pgTeamStats };
+  const R = { '': pgHome, undefined: pgHome, table: pgTable, fixtures: pgFixtures, tournaments: async (app, a) => (await ensureCamps()).renderPublicTournamentsPage(app, a, { api, act, e, fmtD, teamLogo, teamName, toast, getTeams: () => S.st?.teams || [], isAdmin: () => S.me?.role === 'admin' }), match: pgMatch, draw: pgDraw, leaders: (app, a, b) => pgLeaders(app, a, b), transfers: pgTransfers, 'fair-play': (app) => pgLeaders(app, 'fairplay'), predictions: async (app) => (await ensureExt()).renderPredictionsPage(app), tv: async (app) => (await ensureMatchTv()).renderMatchTvPage(app), national: pgNational, stadiums: async (app, a) => (await ensureStadiums()).renderStadiumsPage(app, a), 'peoples-rating': (app) => pgLeaders(app, 'peoples'), weather: (app, a, b) => { if (S.me?.role !== 'admin') { location.hash = '#/'; return pgHome(app); } return pgWeather(app, a, b); }, regulations: pgHome, club: pgClub, admin: pgAdmin, login: pgLogin, team: pgTeamStats };
   Promise.resolve((R[page] || pgHome)(app, a, b)).catch(x => {
     if (rSeq === ROUTE_SEQ && app && app.isConnected) {
       app.innerHTML = `<div class="panel warn">${e(x.message)}</div>`;
@@ -8024,10 +8024,23 @@ function renderSoccerPitch11(players, coach, formation, extra) {
 /* ───── статистика и награды ───── */
 let LD = { comp: 'rpl', tab: 'ind', view: 'p', metric: 'g', per90: false, minMins: 0, ageGroup: 'all', sort: 'g', teamMode: 'stats', teamRound: 'all', teamAgeSort: 'avgAge', teamAgeDir: 'asc', round: '', month: '', fpAll: false, peoplesAll: false };
 
-async function pgLeaders(app, reqTab) {
+async function pgLeaders(app, reqTab, reqComp) {
   const rSeq = ROUTE_SEQ;
   if (reqTab && ['ind', 'analytics', 'var_esk', 'attendance', 'records', 'round', 'month', 'season', 'fairplay', 'peoples'].includes(reqTab)) {
     LD.tab = reqTab;
+  } else if (reqTab && !reqComp && String(reqTab).startsWith('tournament_')) {
+    reqComp = reqTab;
+  }
+  if (reqComp) {
+    const nextComp = decodeURIComponent(String(reqComp));
+    if (nextComp && nextComp !== LD.comp) {
+      LD.comp = nextComp;
+      LD.round = '';
+      LD.month = '';
+      LD.teamRound = 'all';
+      LD.fpAll = false;
+      LD.peoplesAll = false;
+    }
   }
   const currentCompObj = (S.st?.comps || []).find(c => c.id === LD.comp);
   const logoUrl = compLogo(LD.comp);
@@ -8990,9 +9003,10 @@ async function pgLeaders(app, reqTab) {
     </button>
     <div id="ld_comp_menu" style="display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:50;background:var(--panel);border:1.5px solid var(--line);border-radius:12px;box-shadow:0 10px 28px rgba(16,38,28,.14);min-width:330px;max-height:380px;overflow-y:auto;padding:6px">
       ${(() => {
-        const allC = (S.st?.comps || []).filter(c => c.type === 'league' || c.id === 'cup' || c.id === 'media_cup' || c.id === 'friendly_match');
+        const allC = (S.st?.comps || []).filter(c => c.type === 'league' || c.type === 'tournament' || c.id === 'cup' || c.id === 'media_cup' || c.id === 'friendly_match');
         const importantOrder = ['rpl', 'cup', 'fnl'];
         const important = importantOrder.map(id => allC.find(c => c.id === id)).filter(Boolean);
+        const tournaments = allC.filter(c => c.type === 'tournament');
         const l2a = allC.filter(c => c.id.startsWith('2la'));
         const l2b = allC.filter(c => c.id.startsWith('2lb'));
         const media = allC.filter(c => c.id.startsWith('media'));
@@ -9010,6 +9024,7 @@ async function pgLeaders(app, reqTab) {
             </button>`;
           }).join('')}`;
         return renderGroup('Важные', important)
+          + renderGroup('Зимние и летние турниры', tournaments)
           + renderGroup('Вторая лига «А»', l2a)
           + renderGroup('Вторая лига «Б»', l2b)
           + renderGroup('Медиалига', media);
@@ -16821,7 +16836,8 @@ function lineupForm(box, f, c, withT, app) {
           const p = poolById[id];
           if (!p) return null;
           const avInfo = fAvailMap[id];
-          const why = (avInfo ? avInfo.unavailText : p.unavailText) || ((p.banLeft > 0 || p.banUntil || p.banByComp?.[f.comp]?.left > 0) ? 'дисквалификация' : 'травма');
+          const isTrnComp = String(f.comp || '').startsWith('tournament_');
+          const why = (avInfo ? avInfo.unavailText : p.unavailText) || (((!isTrnComp && (p.banLeft > 0 || p.banUntil)) || p.banByComp?.[f.comp]?.left > 0) ? 'дисквалификация' : 'травма');
           return { id, name: p.name, pos: p.pos, why };
         })
         .filter(Boolean);
@@ -16872,7 +16888,8 @@ function lineupForm(box, f, c, withT, app) {
     const avInfo = fAvailMap[p.id];
     const rawAvail = isSqAvail(p);
     const pSelectable = canPickSq(p);
-    const pUnavailWhy = (avInfo ? avInfo.unavailText : p.unavailText) || ((p.banLeft > 0 || p.banUntil || p.banByComp?.[f.comp]?.left > 0) ? 'дисквалификация' : 'травма');
+    const isTrnComp = String(f.comp || '').startsWith('tournament_');
+    const pUnavailWhy = (avInfo ? avInfo.unavailText : p.unavailText) || (((!isTrnComp && (p.banLeft > 0 || p.banUntil)) || p.banByComp?.[f.comp]?.left > 0) ? 'дисквалификация' : 'травма');
     const pFat = isAdmin ? (fFatMap[p.id] || p.fatigue) : null;
     const fatBadge = isAdmin ? renderFatigueBadge(pFat, rawAvail, pUnavailWhy, { compact: false }) : '';
     return `<div class="pick ${pSelectable ? '' : 'off'}">

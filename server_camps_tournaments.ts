@@ -1440,7 +1440,7 @@ export function quoteTournamentTravel(
   const rosterSet = new Set(roster.map((p: any) => p.id));
   let squadPlayerIds = Array.isArray(rawBody?.squadPlayerIds)
     ? [...new Set(rawBody.squadPlayerIds.map((x: any) => String(x)).filter((id: string) => rosterSet.has(id)))]
-    : roster.filter((p: any) => ctx.isAvail(p, startDate, null, tid)).slice(0, 25).map((p: any) => p.id);
+    : roster.filter((p: any) => ctx.isAvail(p, startDate, trn.compId, tid)).slice(0, 25).map((p: any) => p.id);
   if (!squadPlayerIds.length) {
     squadPlayerIds = roster.slice(0, Math.min(20, roster.length)).map((p: any) => p.id);
   }
@@ -3429,6 +3429,15 @@ export function registerCampsAndTournamentsRoutes(app: Express, ctx: CampsTourna
           confirmedTeams,
           pendingTeamsCount,
           declinedTeamsCount,
+          rosterAvail: Object.fromEntries(
+            roster.map((p: any) => [
+              p.id,
+              {
+                available: ctx.isAvail(p, trn.startDate, trn.compId, tid),
+                unavailText: ctx.unavailText(p, trn.startDate, trn.compId, tid) || "",
+              },
+            ])
+          ),
         };
       });
 

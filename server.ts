@@ -15263,6 +15263,21 @@ function loanPoolFor(_tid, _f) {
 function loanFromName(_tid, _pid) {
   return null;
 }
+function getCompParticipantIds(comp: string): string[] {
+  if (!comp) return [];
+  if (isTournamentCompId(comp)) {
+    const trn = (db.tournaments || []).find((x: any) => x && (x.compId === comp || `tournament_${x.id}` === comp));
+    const ids = new Set<string>(Array.isArray(trn?.teamIds) ? trn.teamIds : []);
+    for (const f of seasonFx()) {
+      if (f && f.comp === comp) {
+        if (f.home) ids.add(f.home);
+        if (f.away) ids.add(f.away);
+      }
+    }
+    return [...ids];
+  }
+  return (db.teams || []).filter((t: any) => t && t.comp === comp).map((t: any) => t.id);
+}
 function normDiscComp(comp: any): string | null {
   const s = String(comp || "").trim();
   if (!s || s === "all" || s === "*") return null;
@@ -15397,14 +15412,23 @@ function migrateDisciplineByComp() {
 }
 function isAvail(p, date, comp: any = null, forTid: any = null) {
   if (!p) return false;
-  if ((p.banLeft || 0) > 0) return false;
   const c = normDiscComp(comp);
-  if (c) {
-    if ((p.banByComp?.[c]?.left || 0) > 0) return false;
-  } else if (p.banByComp && Object.values(p.banByComp).some((b: any) => (b?.left || 0) > 0)) {
-    return false;
+  const isTrn = isTournamentCompId(c);
+  if (isTrn) {
+    // Зимние/летние турниры полностью изолированы: внешние и глобальные дисквалификации (РПЛ, Кубок, бан по дате, «все турниры») не действуют.
+    if ((p.banByComp?.[c!]?.left || 0) > 0) return false;
+  } else {
+    if ((p.banLeft || 0) > 0) return false;
+    if (c) {
+      if ((p.banByComp?.[c]?.left || 0) > 0) return false;
+    } else if (
+      p.banByComp &&
+      Object.entries(p.banByComp).some(([k, b]: [string, any]) => !isTournamentCompId(k) && (b?.left || 0) > 0)
+    ) {
+      return false;
+    }
+    if (p.banUntil && (!date || p.banUntil >= date)) return false;
   }
-  if (p.banUntil && (!date || p.banUntil >= date)) return false;
   if (p.out && (!date || p.out.until >= date)) return false;
   // вызван в сборную: недоступен клубу (кроме матчей самой сборной, где forTid — её tid)
   const forNt = ntTypeOfTid(forTid);
@@ -15509,6 +15533,14 @@ function banText(p, date = null, comp: any = null) {
   if (!p) return "";
   const parts: string[] = [];
   const c = normDiscComp(comp);
+  const isTrn = isTournamentCompId(c);
+  if (isTrn) {
+    const cb = p.banByComp?.[c!];
+    if ((cb?.left || 0) > 0) {
+      parts.push(`${cb.left} ${ruPlural(cb.left, "\u043C\u0430\u0442\u0447", "\u043C\u0430\u0442\u0447\u0430", "\u043C\u0430\u0442\u0447\u0435\u0439")} (${discCompTitle(c)})${cb.reason ? ` \u2014 ${cb.reason}` : ""}`);
+    }
+    return parts.join(" + ");
+  }
   if (c) {
     const cb = p.banByComp?.[c];
     if ((cb?.left || 0) > 0) {
@@ -15562,6 +15594,7 @@ function getDisc(tid, name) {
 function bannedStaffText(tid, comp: any = null) {
   const out = [];
   const c = normDiscComp(comp);
+  const isTrn = isTournamentCompId(c);
   for (const d of Object.values(db.staffDiscipline || {}) as any[]) {
     if (d.tid !== tid) continue;
     if (c) {
@@ -15570,7 +15603,7 @@ function bannedStaffText(tid, comp: any = null) {
         out.push(`${d.name} \u2014 \u0434\u0438\u0441\u043A\u0432\u0430\u043B\u0438\u0444\u0438\u0446\u0438\u0440\u043E\u0432\u0430\u043D \u0435\u0449\u0451 \u043D\u0430 ${cb.banLeft} ${ruPlural(cb.banLeft, "\u043C\u0430\u0442\u0447", "\u043C\u0430\u0442\u0447\u0430", "\u043C\u0430\u0442\u0447\u0435\u0439")} (${discCompTitle(c)})${cb.reason ? ` (${cb.reason})` : ""}, \u043D\u0430 \u0441\u043A\u0430\u043C\u0435\u0439\u043A\u0435 \u0438 \u0432 \u0442\u0435\u0445\u043D\u0438\u0447\u0435\u0441\u043A\u043E\u0439 \u0437\u043E\u043D\u0435 \u043E\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442`);
       }
     }
-    if ((d.banLeft || 0) > 0) {
+    if (!isTrn && (d.banLeft || 0) > 0) {
       out.push(`${d.name} \u2014 \u0434\u0438\u0441\u043A\u0432\u0430\u043B\u0438\u0444\u0438\u0446\u0438\u0440\u043E\u0432\u0430\u043D \u0435\u0449\u0451 \u043D\u0430 ${d.banLeft} ${ruPlural(d.banLeft, "\u043C\u0430\u0442\u0447", "\u043C\u0430\u0442\u0447\u0430", "\u043C\u0430\u0442\u0447\u0435\u0439")}${d.reason ? ` (${d.reason})` : ""}, \u043D\u0430 \u0441\u043A\u0430\u043C\u0435\u0439\u043A\u0435 \u0438 \u0432 \u0442\u0435\u0445\u043D\u0438\u0447\u0435\u0441\u043A\u043E\u0439 \u0437\u043E\u043D\u0435 \u043E\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442`);
     }
   }
@@ -21006,6 +21039,9 @@ function isStaffPersonSuspended(ctx: any, side: "home" | "away" | null, personNa
   const dd = (db.staffDiscipline || {})[discKey(tid, personName)];
   if (!dd) return false;
   const dComp = normDiscComp(ctx?.compId);
+  if (isTournamentCompId(dComp)) {
+    return !!(dComp && (dd.byComp?.[dComp]?.banLeft || 0) > 0);
+  }
   return (dd.banLeft || 0) > 0 || !!(dComp && (dd.byComp?.[dComp]?.banLeft || 0) > 0);
 }
 function resolveCoachOrStaff(ctx: any, rawName: string, teamHint: "home" | "away" | null): { side: "home" | "away"; name: string; role: "head" | "staff" } | null {
@@ -25315,6 +25351,7 @@ async function finish(id, opts: { recovery?: boolean } = {}) {
     linkedNt.m.fixtureId = f.id;
   }
   const matchComp = normDiscComp(f.comp);
+  const isTrnMatch = isTournamentCompId(matchComp);
   if (!skipClubDisc && matchComp) {
     const servedPids = new Set<string>();
     const servePlayerBan = (p: any) => {
@@ -25324,7 +25361,7 @@ async function finish(id, opts: { recovery?: boolean } = {}) {
         p.banByComp[matchComp].left--;
         if (p.banByComp[matchComp].left <= 0) delete p.banByComp[matchComp];
       }
-      if ((p.banLeft || 0) > 0) {
+      if (!isTrnMatch && (p.banLeft || 0) > 0) {
         p.banLeft--;
         if (p.banLeft <= 0 && !(p.banUntil && p.banUntil >= f.date)) {
           p.banReason = "";
@@ -25352,7 +25389,7 @@ async function finish(id, opts: { recovery?: boolean } = {}) {
             d.byComp[matchComp].reason = "";
           }
         }
-        if ((d.banLeft || 0) > 0) {
+        if (!isTrnMatch && (d.banLeft || 0) > 0) {
           d.banLeft--;
           if (d.banLeft <= 0) d.reason = "";
         }
@@ -25386,11 +25423,11 @@ async function finish(id, opts: { recovery?: boolean } = {}) {
     }
     if (skipClubDisc || !matchComp) continue;
     if (e.type === "red") {
-      if (e.ban_days) {
+      if (!isTrnMatch && e.ban_days) {
         p.banUntil = addDays(f.date, e.ban_days);
         p.banLabel = daysLabel(e.ban_days);
         p.banReason = "прямая красная карточка";
-      } else if (e.ban_all) {
+      } else if (!isTrnMatch && e.ban_all) {
         p.banLeft = Math.max(p.banLeft || 0, e.ban_matches || 1);
         p.banReason = "прямая красная карточка (все турниры)";
         p.banLabel = `${p.banLeft} ${ruPlural(p.banLeft, "матч", "матча", "матчей")}`;
@@ -32599,7 +32636,8 @@ app.get("/api/leaders", async (req, res) => {
     }
     return acc;
   };
-  const compTeams = db.teams.filter((t) => t.comp === comp);
+  const compTeamIds = getCompParticipantIds(comp);
+  const compTeams = compTeamIds.map((id) => team(id)).filter(Boolean);
   for (const t of compTeams) ensureTeamAgeAcc(t.id);
 
   for (const f of compDoneFxSorted) {
@@ -45460,6 +45498,7 @@ app.get("/api/tournaments", (req, res) => {
   ensureCampsDb(db);
   const ctx = getCampsCtx();
   processExpiredTournamentInvites(ctx);
+  const A = agg();
   const tournaments = (db.tournaments || []).map((trn: any) => {
     const invList = Object.values(trn.invitations || {}).map((inv: any) => ({
       ...inv,
@@ -45470,11 +45509,137 @@ app.get("/api/tournaments", (req, res) => {
     const normFmt = normalizeTournamentFormatConfig(trn.formatType, trn.formatConfig, (trn.teamIds || []).length || 2);
     const trnFx = (db.fixtures || []).filter((f: any) => f && f.comp === trn.compId && f.season === S());
     const fixturesCount = trnFx.length;
-    const doneCount = trnFx.filter((f: any) => f.status === "done").length;
+    const doneFx = trnFx.filter((f: any) => f.status === "done");
+    const doneCount = doneFx.length;
     const expectedTotalMatches = getTournamentExpectedTotalMatches(trn);
     const scheduleRounds = buildTournamentSchedulePlan(ctx, trn, trnFx);
     const groupTables = computeTournamentGroupTables(ctx, trn);
     const standings = normFmt.formatType === "groups_playoff" ? [] : computeTournamentStandings(ctx, trn);
+
+    const compKey = String(trn.compId || `tournament_${trn.id}`);
+    const trnPlayersRaw = Object.values(A.P)
+      .filter((x: any) => x && x.comp === compKey)
+      .map((x: any) => {
+        const dbP = player(x.pid);
+        const pos = dbP?.pos || x.pos || "";
+        const g = Number(x.g || 0);
+        const a = Number(x.a || 0);
+        const sv = pos === "ВР" ? Number(x.sv || 0) : 0;
+        const cs = pos === "ВР" ? Number(x.cs || 0) : 0;
+        return {
+          pid: x.pid,
+          name: dbP?.name || x.n || "Игрок",
+          pos,
+          teamId: x.t,
+          teamName: tn(x.t),
+          teamLogo: teamLogo(x.t),
+          m: Number(x.m || 0),
+          min: Number(x.min || 0),
+          g,
+          a,
+          ga: g + a,
+          xg: +Number(x.xg || 0).toFixed(2),
+          sh: Number(x.sh || 0),
+          tk: Number(x.tk || 0),
+          sv,
+          cs,
+          yc: Number(x.yc || 0),
+          rc: Number(x.rc || 0),
+        };
+      });
+    const scorers = [...trnPlayersRaw].filter((x) => x.g > 0).sort((a, b) => b.g - a.g || b.xg - a.xg || a.min - b.min).slice(0, 15);
+    const assisters = [...trnPlayersRaw].filter((x) => x.a > 0).sort((a, b) => b.a - a.a || b.g - a.g || a.min - b.min).slice(0, 15);
+    const goalPlusAssist = [...trnPlayersRaw].filter((x) => x.ga > 0).sort((a, b) => b.ga - a.ga || b.g - a.g || a.min - b.min).slice(0, 15);
+    const goalkeepers = [...trnPlayersRaw].filter((x) => x.pos === "ВР" && x.m > 0).sort((a, b) => b.cs - a.cs || b.sv - a.sv || b.min - a.min).slice(0, 12);
+    const cardsLeaders = [...trnPlayersRaw].filter((x) => x.yc > 0 || x.rc > 0).sort((a, b) => b.rc - a.rc || b.yc - a.yc || b.m - a.m).slice(0, 15);
+
+    const teamIdsSet = new Set<string>(Array.isArray(trn.teamIds) ? trn.teamIds : []);
+    for (const f of trnFx) {
+      if (f.home) teamIdsSet.add(f.home);
+      if (f.away) teamIdsSet.add(f.away);
+    }
+    const trnTeamMap = new Map<string, any>();
+    for (const x of Object.values(A.T) as any[]) {
+      if (x && x.comp === compKey) trnTeamMap.set(String(x.tid), x);
+    }
+    const teamsStats = [...teamIdsSet].map((tid) => {
+      const s = trnTeamMap.get(tid) || {};
+      return {
+        tid,
+        teamName: tn(tid),
+        teamLogo: teamLogo(tid),
+        m: Number(s.m || 0),
+        g: Number(s.g || 0),
+        ga: Number(s.ga || 0),
+        xg: +Number(s.xg || 0).toFixed(2),
+        xga: +Number(s.xga || 0).toFixed(2),
+        sh: Number(s.sh || 0),
+        sot: Number(s.sot || 0),
+        yc: Number(s.yc || 0),
+        rc: Number(s.rc || 0),
+        fo: Number(s.fo || 0),
+        co: Number(s.co || 0),
+        cs: Number(s.cs || 0),
+      };
+    }).sort((a, b) => b.g - a.g || (b.g - b.ga) - (a.g - a.ga) || a.teamName.localeCompare(b.teamName, "ru"));
+
+    const totalGoals = doneFx.filter((f: any) => !f.tech?.both).reduce((sum: number, f: any) => sum + Number(f.hg || 0) + Number(f.ag || 0), 0);
+    const nonTechDone = doneFx.filter((f: any) => !f.tech?.both).length;
+    const totalYellows = trnPlayersRaw.reduce((sum, x) => sum + x.yc, 0);
+    const totalReds = trnPlayersRaw.reduce((sum, x) => sum + x.rc, 0);
+
+    const activePlayerBans: any[] = [];
+    const yellowCautions: any[] = [];
+    for (const p of db.players || []) {
+      if (!p) continue;
+      const tb = p.banByComp?.[compKey];
+      if ((tb?.left || 0) > 0) {
+        activePlayerBans.push({
+          pid: p.id,
+          name: p.name,
+          pos: p.pos,
+          teamId: p.teamId || "",
+          teamName: p.teamId ? tn(p.teamId) : "Свободный агент",
+          teamLogo: p.teamId ? teamLogo(p.teamId) : "",
+          left: tb.left,
+          reason: tb.reason || "дисквалификация",
+          label: tb.label || `${tb.left} ${ruPlural(tb.left, "матч", "матча", "матчей")}`,
+        });
+      }
+      const ycTotal = Number(p.ycByComp?.[compKey] || 0);
+      if (ycTotal > 0) {
+        yellowCautions.push({
+          pid: p.id,
+          name: p.name,
+          pos: p.pos,
+          teamId: p.teamId || "",
+          teamName: p.teamId ? tn(p.teamId) : "Свободный агент",
+          teamLogo: p.teamId ? teamLogo(p.teamId) : "",
+          totalYc: ycTotal,
+          cycleYc: ycTotal % 4,
+        });
+      }
+    }
+    activePlayerBans.sort((a, b) => b.left - a.left || a.name.localeCompare(b.name, "ru"));
+    yellowCautions.sort((a, b) => b.cycleYc - a.cycleYc || b.totalYc - a.totalYc || a.name.localeCompare(b.name, "ru"));
+
+    const activeStaffBans: any[] = [];
+    for (const d of Object.values(db.staffDiscipline || {}) as any[]) {
+      if (!d) continue;
+      const sb = d.byComp?.[compKey];
+      if ((sb?.banLeft || 0) > 0) {
+        activeStaffBans.push({
+          tid: d.tid,
+          teamName: tn(d.tid),
+          teamLogo: teamLogo(d.tid),
+          name: d.name,
+          banLeft: sb.banLeft,
+          reason: sb.reason || "дисквалификация",
+        });
+      }
+    }
+    activeStaffBans.sort((a, b) => b.banLeft - a.banLeft || a.name.localeCompare(b.name, "ru"));
+
     return {
       ...trn,
       formatType: normFmt.formatType,
@@ -45488,6 +45653,25 @@ app.get("/api/tournaments", (req, res) => {
       expectedTotalMatches,
       groupTables,
       standings,
+      stats: {
+        totalMatchesDone: doneCount,
+        totalGoals,
+        avgGoalsPerMatch: nonTechDone > 0 ? +(totalGoals / nonTechDone).toFixed(2) : 0,
+        totalYellows,
+        totalReds,
+        scorers,
+        assisters,
+        goalPlusAssist,
+        goalkeepers,
+        cardsLeaders,
+        teams: teamsStats,
+      },
+      discipline: {
+        isolated: true,
+        activePlayerBans,
+        yellowCautions,
+        activeStaffBans,
+      },
       championName: trn.championId ? tn(trn.championId) : null,
       championLogo: trn.championId ? teamLogo(trn.championId) : null,
       runnerUpName: trn.runnerUpId ? tn(trn.runnerUpId) : null,

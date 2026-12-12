@@ -1243,6 +1243,9 @@ async function renderClubCampsTab(
       if (!trn) return;
 
       const prevPlan = trn.invitation?.travelPlan;
+      const trnAvMap: Record<string, { available: boolean; unavailText: string }> = trn.rosterAvail || {};
+      const isTrnRosterAvail = (p: any) => (trnAvMap[p.id] ? !!trnAvMap[p.id].available : !!p.available);
+      const trnRosterUnavailWhy = (p: any) => (trnAvMap[p.id] ? trnAvMap[p.id].unavailText : p.unavailText) || "недоступен";
       const trState = {
         mode: prevPlan?.mode || (trn.previewTravel?.overlappingCamp ? "from_camp" : "flight_regular"),
         hotelTier: prevPlan?.hotelTier || "business_4",
@@ -1250,7 +1253,7 @@ async function renderClubCampsTab(
         squadPlayerIds: new Set<string>(
           prevPlan?.squadPlayerIds?.length
             ? prevPlan.squadPlayerIds
-            : roster.filter((p) => p.available).slice(0, 25).map((p) => p.id)
+            : roster.filter((p) => isTrnRosterAvail(p)).slice(0, 25).map((p) => p.id)
         ),
         quote: null as any,
       };
@@ -1282,15 +1285,18 @@ async function renderClubCampsTab(
             <div>
               <b style="font-size:13.5px;display:block;margin-bottom:6px">Заявка игроков на турнир (<span id="cmp_t_cnt">${trState.squadPlayerIds.size}</span>)</b>
               <div class="cmp-roster-grid" id="cmp_t_roster" style="max-height:260px">
-                ${roster.map((p) => `
+                ${roster.map((p) => {
+                  const ok = isTrnRosterAvail(p);
+                  return `
                   <label class="cmp-player-chk ${trState.squadPlayerIds.has(p.id) ? "" : "off"}">
                     <input type="checkbox" data-tpid="${esc(p.id)}" ${trState.squadPlayerIds.has(p.id) ? "checked" : ""}>
                     <div>
                       <div style="font-weight:600">${esc(p.name)}</div>
-                      <div class="small muted">${esc(p.pos)}${!p.available ? ` · ${esc(p.unavailText || "недоступен")}` : ""}</div>
+                      <div class="small muted">${esc(p.pos)}${!ok ? ` · ${esc(trnRosterUnavailWhy(p))}` : ""}</div>
                     </div>
                   </label>
-                `).join("")}
+                `;
+                }).join("")}
               </div>
               <div class="cmp-ledger" id="cmp_t_ledger" style="margin-top:10px">Расчёт выезда...</div>
               <button type="button" class="btn" id="cmp_t_confirm" style="width:100%;margin-top:10px;padding:11px">Подтвердить участие и оплатить</button>
@@ -2529,6 +2535,173 @@ async function renderPublicTournamentsPage(
           ` : `<div class="empty">Расписание матчей ещё не сформировано администратором.</div>`}
         </div>
       </div>
+
+      ${(() => {
+        const st = activeTrn.stats || {};
+        const disc = activeTrn.discipline || {};
+        const scorers: any[] = st.scorers || [];
+        const assisters: any[] = st.assisters || [];
+        const gaList: any[] = st.goalPlusAssist || [];
+        const gks: any[] = st.goalkeepers || [];
+        const teamStats: any[] = st.teams || [];
+        const activeBans: any[] = disc.activePlayerBans || [];
+        const staffBans: any[] = disc.activeStaffBans || [];
+        const cautions: any[] = disc.yellowCautions || [];
+
+        const renderLeaderBox = (title: string, rows: any[], valFn: (r: any) => string, subFn: (r: any) => string, emptyTxt: string) => `
+          <div class="panel" style="margin:0">
+            <h4 style="margin:0 0 8px">${esc(title)}</h4>
+            ${rows.length ? `
+              <div style="display:flex;flex-direction:column;gap:5px">
+                ${rows.slice(0, 8).map((r: any, idx: number) => `
+                  <div class="row sp" style="padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:#fff;gap:8px;font-size:13px">
+                    <div class="row" style="gap:7px;align-items:center;min-width:0">
+                      <span class="muted" style="width:16px;text-align:center;font-weight:700">${idx + 1}</span>
+                      ${r.teamLogo ? `<img src="${esc(r.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain;flex-shrink:0">` : ""}
+                      <div style="min-width:0">
+                        <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(r.name)}</div>
+                        <div class="small muted">${esc(r.teamName)}${subFn(r) ? ` · ${esc(subFn(r))}` : ""}</div>
+                      </div>
+                    </div>
+                    <b style="color:var(--deep);white-space:nowrap">${esc(valFn(r))}</b>
+                  </div>
+                `).join("")}
+              </div>
+            ` : `<div class="muted small">${esc(emptyTxt)}</div>`}
+          </div>
+        `;
+
+        return `
+          <div class="panel">
+            <div class="row sp" style="gap:10px;flex-wrap:wrap;margin-bottom:12px">
+              <div>
+                <h3 style="margin:0">📊 Статистика турнира</h3>
+                <div class="small muted" style="margin-top:3px">
+                  Матчей сыграно: <b>${st.totalMatchesDone || 0}</b> · Голов: <b>${st.totalGoals || 0}</b> (${st.avgGoalsPerMatch || 0} в среднем) · 🟨 ${st.totalYellows || 0} · 🟥 ${st.totalReds || 0}
+                </div>
+              </div>
+              <a href="#/leaders/ind/${encodeURIComponent(activeTrn.compId)}" class="btn alt sm">📈 Полная статистика и аналитика</a>
+            </div>
+            <div class="cmp-group-grid">
+              ${renderLeaderBox("⚽ Бомбардиры", scorers, (r) => `${r.g} г.`, (r) => `${r.m} м · xG ${r.xg}`, "Голов пока нет")}
+              ${renderLeaderBox("🎯 Ассистенты", assisters, (r) => `${r.a} п.`, (r) => `${r.m} м`, "Голевых передач пока нет")}
+              ${renderLeaderBox("🔥 Гол + пас", gaList, (r) => `${r.ga} (${r.g}+${r.a})`, (r) => `${r.m} м`, "Результативных действий пока нет")}
+              ${renderLeaderBox("🧤 Вратари", gks, (r) => `${r.cs} сух. · ${r.sv} с.`, (r) => `${r.m} м`, "Данных по вратарям пока нет")}
+            </div>
+            ${teamStats.some((t: any) => t.m > 0) ? `
+              <div style="margin-top:14px">
+                <h4 style="margin:0 0 8px">Командные показатели</h4>
+                <div class="wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th class="l">Команда</th>
+                        <th>И</th>
+                        <th>Г</th>
+                        <th>ПР</th>
+                        <th>xG</th>
+                        <th>xGA</th>
+                        <th>Уд</th>
+                        <th>Створ</th>
+                        <th>Фолы</th>
+                        <th>Угл</th>
+                        <th>ЖК</th>
+                        <th>КК</th>
+                        <th>Сухие</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${teamStats.map((t: any) => `
+                        <tr>
+                          <td class="l">
+                            <div class="row" style="gap:6px;align-items:center">
+                              ${t.teamLogo ? `<img src="${esc(t.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain">` : ""}
+                              <a href="#/team/${esc(t.tid)}"><b>${esc(t.teamName)}</b></a>
+                            </div>
+                          </td>
+                          <td>${t.m}</td>
+                          <td><b>${t.g}</b></td>
+                          <td>${t.ga}</td>
+                          <td>${t.xg}</td>
+                          <td>${t.xga}</td>
+                          <td>${t.sh}</td>
+                          <td>${t.sot}</td>
+                          <td>${t.fo}</td>
+                          <td>${t.co}</td>
+                          <td>${t.yc}</td>
+                          <td>${t.rc}</td>
+                          <td>${t.cs}</td>
+                        </tr>
+                      `).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : ""}
+          </div>
+
+          <div class="panel">
+            <div class="row sp" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <h3 style="margin:0">🟥 Дисциплина и дисквалификации этого турнира</h3>
+              <span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe">Автономный регламент турнира</span>
+            </div>
+            <div class="small muted" style="margin-bottom:12px;padding:8px 10px;border-radius:8px;background:#f8fbf9;border:1px solid var(--line)">
+              На этот турнир <b>не распространяются</b> дисквалификации из РПЛ, Первой лиги, Кубка России и других турниров. Все жёлтые, красные карточки и дисквалификации учитываются строго внутри «${esc(activeTrn.name)}» и не переносятся в другие соревнования.
+            </div>
+            <div class="cmp-grid-2">
+              <div>
+                <h4 style="margin:0 0 8px">Отбывают дисквалификацию (${activeBans.length + staffBans.length})</h4>
+                ${(activeBans.length || staffBans.length) ? `
+                  <div style="display:flex;flex-direction:column;gap:6px">
+                    ${activeBans.map((b: any) => `
+                      <div class="row sp" style="padding:7px 10px;border:1px solid #fecaca;background:#fef2f2;border-radius:8px;font-size:13px;gap:8px">
+                        <div class="row" style="gap:6px;align-items:center">
+                          ${b.teamLogo ? `<img src="${esc(b.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain">` : ""}
+                          <div>
+                            <b>${esc(b.name)}</b> <span class="small muted">(${esc(b.teamName)})</span>
+                            <div class="small" style="color:#991b1b">${esc(b.reason)}</div>
+                          </div>
+                        </div>
+                        <span class="tag sm" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5">${esc(b.label)}</span>
+                      </div>
+                    `).join("")}
+                    ${staffBans.map((sb: any) => `
+                      <div class="row sp" style="padding:7px 10px;border:1px solid #fecaca;background:#fef2f2;border-radius:8px;font-size:13px;gap:8px">
+                        <div class="row" style="gap:6px;align-items:center">
+                          ${sb.teamLogo ? `<img src="${esc(sb.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain">` : ""}
+                          <div>
+                            <b>${esc(sb.name)}</b> <span class="small muted">(штаб · ${esc(sb.teamName)})</span>
+                            <div class="small" style="color:#991b1b">${esc(sb.reason)}</div>
+                          </div>
+                        </div>
+                        <span class="tag sm" style="background:#fee2e2;color:#991b1b;border-color:#fca5a5">${sb.banLeft} м.</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `<div class="muted small">Активных дисквалификаций в этом турнире нет.</div>`}
+              </div>
+              <div>
+                <h4 style="margin:0 0 8px">Жёлтые карточки в турнире (${cautions.length})</h4>
+                ${cautions.length ? `
+                  <div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow:auto">
+                    ${cautions.slice(0, 20).map((c: any) => `
+                      <div class="row sp" style="padding:6px 10px;border:1px solid var(--line);background:#fff;border-radius:7px;font-size:13px;gap:8px">
+                        <div class="row" style="gap:6px;align-items:center">
+                          ${c.teamLogo ? `<img src="${esc(c.teamLogo)}" alt="" style="width:18px;height:18px;object-fit:contain">` : ""}
+                          <div>
+                            <b>${esc(c.name)}</b> <span class="small muted">(${esc(c.teamName)})</span>
+                          </div>
+                        </div>
+                        <span class="tag sm" style="${c.cycleYc === 3 ? "background:#fef3c7;color:#92400e;border-color:#f59e0b;font-weight:700" : ""}">🟨 ${c.cycleYc}/4 (всего ${c.totalYc})</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `<div class="muted small">Предупреждений в этом турнире пока не вынесено.</div>`}
+              </div>
+            </div>
+          </div>
+        `;
+      })()}
     </div>
   `;
 

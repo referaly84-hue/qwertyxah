@@ -654,8 +654,20 @@ export function registerAdvancedStatsRoutes(app: Express, ctx: AdvancedStatsServ
       };
 
       if (comp !== "all") {
-        for (const t of db.teams || []) {
-          if (t && t.comp === comp) ensureXptsTeam(t.id);
+        if (comp.startsWith("tournament_")) {
+          const trn = (db.tournaments || []).find((x: any) => x && (x.compId === comp || `tournament_${x.id}` === comp));
+          const tIds = new Set<string>(Array.isArray(trn?.teamIds) ? trn.teamIds : []);
+          for (const fx of db.fixtures || []) {
+            if (fx && fx.comp === comp && (fx.season || curSeason) === curSeason) {
+              if (fx.home) tIds.add(fx.home);
+              if (fx.away) tIds.add(fx.away);
+            }
+          }
+          for (const tid of tIds) ensureXptsTeam(tid);
+        } else {
+          for (const t of db.teams || []) {
+            if (t && t.comp === comp) ensureXptsTeam(t.id);
+          }
         }
       }
 
