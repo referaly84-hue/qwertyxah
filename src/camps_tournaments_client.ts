@@ -123,7 +123,7 @@ function ensureCampsStyles() {
       gap:10px;
     }
     .cmp-meta-line{font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-    .cmp-dest-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px;max-height:280px;overflow:auto;padding:2px}
+    .cmp-dest-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,215px),1fr));gap:8px;max-height:280px;overflow:auto;padding:2px}
     .cmp-dest-btn{
       text-align:left;
       background:#fff;
@@ -157,7 +157,7 @@ function ensureCampsStyles() {
     .cmp-opt-row:disabled{opacity:.5;cursor:not-allowed;background:#f4f5f6}
     .cmp-roster-grid{
       display:grid;
-      grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));
       gap:6px;
       max-height:300px;
       overflow:auto;
@@ -195,7 +195,7 @@ function ensureCampsStyles() {
     .cmp-seg button.on{background:#fff;color:var(--deep);box-shadow:0 1px 3px rgba(0,0,0,0.08)}
     .cmp-modal-bg{position:fixed;inset:0;background:rgba(13,47,33,0.56);z-index:80;display:flex;align-items:center;justify-content:center;padding:14px}
     .cmp-modal{background:#fff;border-radius:12px;border:1px solid var(--line);max-width:860px;width:100%;max-height:90vh;overflow:auto;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.25)}
-    .cmp-fmt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px;margin-top:6px}
+    .cmp-fmt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,215px),1fr));gap:8px;margin-top:6px}
     .cmp-fmt-card{
       text-align:left;
       padding:10px 12px;
@@ -217,12 +217,12 @@ function ensureCampsStyles() {
       border:1px solid var(--line);
       border-radius:9px;
       display:grid;
-      grid-template-columns:repeat(auto-fill,minmax(190px,1fr));
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));
       gap:10px;
       align-items:end;
     }
-    .cmp-group-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-bottom:14px}
-    .cmp-bracket-stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:14px}
+    .cmp-group-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin-bottom:14px}
+    .cmp-bracket-stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;margin-bottom:14px}
     .cmp-bracket-col{background:#f8fbf9;border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}
     .cmp-bracket-card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:9px 11px;text-decoration:none;color:inherit;display:block}
     .cmp-bracket-card:hover{border-color:var(--green)}
@@ -237,6 +237,25 @@ function ensureCampsStyles() {
       align-items:center;
       justify-content:space-between;
       margin-bottom:14px;
+    }
+    @media(max-width:1024px){
+      .cmp-modal{max-height:92dvh;padding:18px 16px}
+    }
+    @media(max-width:680px){
+      .cmp-hero{padding:14px 14px;gap:12px}
+      .cmp-hero-title{font-size:17px;line-height:1.25}
+      .cmp-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+      .cmp-kpi{min-width:0;padding:9px 10px}
+      .cmp-section{padding:13px 12px}
+      .cmp-ledger{padding:12px}
+      .cmp-ledger-row,.cmp-ledger-total{flex-wrap:wrap;gap:6px}
+      .cmp-ledger-total{font-size:15px}
+      .cmp-seg{display:flex;width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+      .cmp-seg::-webkit-scrollbar{display:none}
+      .cmp-seg button{flex:0 0 auto;min-height:36px}
+      .cmp-modal-bg{align-items:flex-end;padding:0}
+      .cmp-modal{border-radius:16px 16px 0 0;max-height:92dvh;padding:16px 12px calc(18px + var(--mob-nav-h, env(safe-area-inset-bottom, 0px)))}
+      .cmp-podium{padding:12px 14px;gap:10px}
     }
   `;
 }

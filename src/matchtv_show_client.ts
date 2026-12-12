@@ -103,7 +103,12 @@ function ensureMatchTvStyles() {
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 16px;
     }
-    @media (max-width: 920px) {
+    @media (max-width: 1024px) {
+      .tv-episodes-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 680px) {
       .tv-episodes-grid {
         grid-template-columns: minmax(0, 1fr);
       }
@@ -558,7 +563,7 @@ function ensureMatchTvStyles() {
     /* ─── Admin TV Studio Tab ─── */
     .tv-admin-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
       gap: 12px;
     }
     .tv-admin-expert-card {
@@ -617,10 +622,26 @@ function ensureMatchTvStyles() {
 
     @media (max-width: 680px) {
       .tv-report-masthead {
-        padding: 18px 16px;
+        padding: 16px 14px;
+      }
+      .tv-report-cast-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .tv-report-tabs, .tv-chapter-tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        gap: 8px;
+      }
+      .tv-report-tabs::-webkit-scrollbar, .tv-chapter-tabs::-webkit-scrollbar {
+        display: none;
+      }
+      .tv-rtab, .tv-ch-btn {
+        flex: 0 0 auto;
       }
       .tv-broadsheet {
-        padding: 18px 16px 24px;
+        padding: 16px 14px 22px;
       }
       .tv-turn {
         gap: 12px;
@@ -631,6 +652,15 @@ function ensureMatchTvStyles() {
       }
       .tv-form-grid {
         grid-template-columns: 1fr;
+      }
+      .tv-expert-modal-bg {
+        align-items: flex-end;
+        padding: 0;
+      }
+      .tv-expert-modal {
+        border-radius: 16px 16px 0 0;
+        max-height: 92dvh;
+        padding: 16px 14px calc(18px + var(--mob-nav-h, env(safe-area-inset-bottom, 0px)));
       }
     }
   `;

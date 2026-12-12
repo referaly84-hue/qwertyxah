@@ -185,7 +185,7 @@ function ensureBankStyles() {
     .cbk-tx-amt{font-size:14.5px;font-weight:800;white-space:nowrap}
     .cbk-tx-after{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap}
 
-    .cbk-goals-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+    .cbk-goals-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:12px}
     .cbk-goal-card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
     .cbk-goal-bar{height:8px;border-radius:99px;background:#e2e8f0;overflow:hidden}
     .cbk-goal-fill{height:100%;border-radius:99px;background:var(--green)}
@@ -204,6 +204,17 @@ function ensureBankStyles() {
     .cbk-receipt-grid{display:grid;grid-template-columns:1fr;gap:8px;border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#f8fafc}
     .cbk-receipt-line{display:flex;justify-content:space-between;gap:12px;font-size:13px;border-bottom:1px dashed #cbd5e1;padding-bottom:6px}
     .cbk-receipt-line:last-child{border-bottom:0;padding-bottom:0}
+    @media(max-width:680px){
+      .cbk-topbar,.cbk-card-shell,.cbk-quick-panel,.cbk-box{padding:13px 12px}
+      .cbk-plastic{padding:16px 15px;min-height:176px}
+      .cbk-subtabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+      .cbk-subtabs::-webkit-scrollbar{display:none}
+      .cbk-subtabs button{flex:0 0 auto}
+      .cbk-donut-legend{min-width:0;width:100%}
+      .cbk-tx-row{padding:10px 4px;gap:9px}
+      .cbk-tx-ico{width:34px;height:34px;font-size:15px}
+      .cbk-search{min-width:0;width:100%;flex:1 1 100%}
+    }
   `;
 }
 

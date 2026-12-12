@@ -163,7 +163,7 @@ function ensureExtStyles() {
     }
     .pred-ads-grid{
       display:grid;
-      grid-template-columns:repeat(auto-fit,minmax(205px,1fr));
+      grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));
       gap:10px;
     }
     .sp-cards-grid{
@@ -867,13 +867,27 @@ function ensureExtStyles() {
       grid-template-columns:repeat(3,minmax(0,1fr));
       gap:6px;
     }
+    @media (max-width:1024px){
+      .sp-cards-grid{ grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .pred-ads-grid{ grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
     @media (max-width:860px){
       .pred-grid{ grid-template-columns:1fr; }
       .pred-ads-grid{ grid-template-columns:1fr; }
       .sp-cards-grid{ grid-template-columns:1fr; }
     }
-    @media (max-width:640px){
-      .pred-coupon-dock{ right:10px; left:10px; bottom:calc(10px + env(safe-area-inset-bottom)); width:auto; }
+    @media (max-width:680px){
+      .pred-coupon-dock{
+        right:8px; left:8px;
+        bottom:calc(8px + var(--mob-nav-h, env(safe-area-inset-bottom, 0px)));
+        width:auto;
+      }
+      .pred-coupon-body{ max-height:44dvh; }
+      .pred-coupon-qty input{ width:50px !important; height:32px !important; min-height:32px !important; font-size:14px !important; }
+      .mgram-task-row{ flex-wrap:wrap; }
+      .adcab-subtabs{ flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+      .adcab-subtabs::-webkit-scrollbar{ display:none; }
+      .adcab-subtabs button{ flex:0 0 auto; white-space:nowrap; }
     }
     @media (max-width:560px){
       .pred-hero{ padding:14px 15px; }
@@ -1028,7 +1042,7 @@ function ensureExtStyles() {
     .aderr-hero-sub{font-size:13px;color:#fecdd3;line-height:1.45;max-width:700px}
     .aderr-topgrid{
       display:grid;
-      grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+      grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));
       gap:10px;
       margin-bottom:14px;
     }

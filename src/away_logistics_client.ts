@@ -55,7 +55,7 @@ function ensureLogisticsStyles() {
     .log-kpi-lbl{font-size:11px;color:#bdd8c6;font-weight:500}
     .log-kpi-val{font:700 16px Unbounded,sans-serif;color:#f0c419;margin-top:3px}
 
-    .log-trip-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(248px,1fr));gap:10px}
+    .log-trip-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,248px),1fr));gap:10px}
     .log-trip-btn{
       text-align:left;
       background:var(--panel);
@@ -138,9 +138,16 @@ function ensureLogisticsStyles() {
     .log-sec-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:13px;flex-wrap:wrap;padding-bottom:9px;border-bottom:1px solid var(--line)}
     .log-sec-title{font:700 15px Onest,sans-serif;color:var(--deep);margin:0}
     .log-sec-hint{font-size:12.5px;color:var(--muted)}
-    .log-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:10px}
+    .log-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,255px),1fr));gap:10px}
     .log-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
     @media(max-width:780px){.log-grid-2{grid-template-columns:minmax(0,1fr)}}
+    @media(max-width:680px){
+      .log-hero{padding:14px 13px;gap:12px}
+      .log-hero-title{font-size:17px}
+      .log-hero-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+      .log-kpi{min-width:0;padding:9px 11px}
+      .log-sec,.log-brief{padding:14px 12px}
+    }
 
     .log-opt{
       text-align:left;

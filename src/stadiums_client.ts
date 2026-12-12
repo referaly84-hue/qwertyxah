@@ -138,7 +138,7 @@ function ensureStadiumsStyles() {
 
     .stad-cards{
       display:grid;
-      grid-template-columns:repeat(auto-fill,minmax(310px,1fr));
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,285px),1fr));
       gap:12px;
     }
     .stad-card{
@@ -274,7 +274,7 @@ function ensureStadiumsStyles() {
     .stad-pass-title{font:800 clamp(17px,2.2vw,21px)/1.2 Unbounded,sans-serif;color:#fff;margin:4px 0}
     .stad-pass-grid{
       display:grid;
-      grid-template-columns:repeat(auto-fill,minmax(145px,1fr));
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,140px),1fr));
       gap:8px;
       margin-bottom:14px;
     }
@@ -294,7 +294,7 @@ function ensureStadiumsStyles() {
       padding:6px;
       background:#fff;
       display:grid;
-      grid-template-columns:repeat(auto-fill,minmax(220px,1fr));
+      grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));
       gap:4px;
     }
     .stad-team-pick-item{
@@ -317,6 +317,13 @@ function ensureStadiumsStyles() {
     .stad-link-chip:hover{
       border-color:var(--green) !important;
       background:#e5f2ea !important;
+    }
+    @media(max-width:768px){
+      .stad-hero{padding:14px 14px;gap:12px}
+      .stad-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+      .stad-kpi{min-width:0;padding:9px 11px}
+      .stad-pass-banner{padding:14px 14px}
+      .stad-pass-photo{max-height:220px}
     }
   `;
 }

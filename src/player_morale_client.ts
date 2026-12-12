@@ -80,6 +80,11 @@ function ensureMoraleStyles() {
     .pm-btn-talk:hover:not(:disabled){background:#dcfce7;border-color:#2f7d55}
     .pm-btn-talk.done{background:#f1f5f9;color:#64748b;border-color:#cbd5e1}
     .pm-btn-talk.wait{background:#fffbeb;color:#b45309;border-color:#fcd34d}
+    @media(max-width:680px){
+      .pm-reason-sub{max-width:100%}
+      .pm-banner{padding:11px 12px}
+      .pm-topic-btn{min-height:36px;padding:7px 11px}
+    }
   `;
 }
 

@@ -3681,47 +3681,84 @@ function bindSeasonBreakAdminCard(rootEl, sb, onDone) {
   }
 }
 
+let NAV_DRAWER_BOUND = false;
+function setNavDrawerOpen(open) {
+  const dr = document.getElementById('navDrawer');
+  const bg = document.getElementById('navDrawerBg');
+  const btn = document.getElementById('navMoreBtn');
+  if (!dr || !bg) return;
+  const isOpen = !!open;
+  if (isOpen) {
+    bg.hidden = false;
+    dr.hidden = false;
+    requestAnimationFrame(() => {
+      bg.classList.add('open');
+      dr.classList.add('open');
+    });
+  } else {
+    bg.classList.remove('open');
+    dr.classList.remove('open');
+    setTimeout(() => {
+      if (!dr.classList.contains('open')) {
+        dr.hidden = true;
+        bg.hidden = true;
+      }
+    }, 180);
+  }
+  dr.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+  if (btn) btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  document.body.classList.toggle('nav-drawer-open', isOpen);
+}
+
 function drawChrome() {
   const isDrawLive = !!(S.st?.liveDraw?.active);
   const isAdmin = S.me?.role === 'admin';
   const navTeamId = S.me?.role === 'club' ? (CLUB_TID || S.me?.teamId || '') : '';
   const navTeamComp = navTeamId ? ((S.st?.teams || []).find(t => t.id === navTeamId)?.comp || '') : '';
   const navComp = ['rpl', 'fnl', '2la_gold', '2la_silver', '2lb_1', '2lb_2', '2lb_3', '2lb_4', 'media', 'media_div2'].includes(navTeamComp) ? navTeamComp : 'rpl';
+  const sbActive = !!(S.st?.seasonBreak?.active);
+  const showCamps = !!(isAdmin || S.st?.campsTabEnabled || sbActive);
+  const campsLabel = sbActive
+    ? (S.st.seasonBreak.type === 'winter' ? '❄️ Сборы и турниры' : '☀️ Сборы и турниры')
+    : 'Сборы и турниры';
+
   const links = [
-    ['#/', 'Главная'],
-    ['#/table/' + navComp, 'Таблицы'],
-    ['#/fixtures/' + navComp, 'Расписание'],
+    ['#/', 'Главная', '🏠', 'main', true],
+    ['#/table/' + navComp, 'Таблицы', '🏆', 'main', true],
+    ['#/fixtures/' + navComp, 'Расписание', '📅', 'main', true],
   ];
   // Вкладка жеребьевки появляется у пользователей только когда админ запускает трансляцию
   if (isAdmin || isDrawLive) {
-    links.push(['#/draw', isDrawLive ? '🔴 Жеребьёвка LIVE' : '🎲 Жеребьёвка']);
+    links.push(['#/draw', isDrawLive ? '🔴 Жеребьёвка LIVE' : '🎲 Жеребьёвка', '🎲', 'main', isDrawLive]);
   }
-  const sbActive = !!(S.st?.seasonBreak?.active);
-  if (isAdmin || S.st?.campsTabEnabled || sbActive) {
-    const campsLabel = sbActive
-      ? (S.st.seasonBreak.type === 'winter' ? '❄️ Сборы и турниры' : '☀️ Сборы и турниры')
-      : 'Сборы и турниры';
-    links.push(['#/tournaments', campsLabel]);
+  if (showCamps) {
+    links.push(['#/tournaments', campsLabel, sbActive && S.st.seasonBreak.type === 'winter' ? '❄️' : '🏕️', 'main', sbActive]);
   }
   links.push(
-    ['#/leaders', 'Статистика'],
-    ['#/transfers', 'Трансферы'],
-    ['#/predictions', 'Прогноз на тур'],
-    ['#/tv', 'ТВ'],
-    ['#/national', 'Сборная'],
-    ['#/stadiums', 'Стадионы']
+    ['#/leaders', 'Статистика', '📊', 'extra', false],
+    ['#/transfers', 'Трансферы', '🔄', 'extra', false],
+    ['#/predictions', 'Прогноз на тур', '🎯', 'extra', true],
+    ['#/tv', 'ТВ', '📺', 'extra', false],
+    ['#/national', 'Сборная', '🇷🇺', 'extra', false],
+    ['#/stadiums', 'Стадионы', '🏟️', 'extra', false]
   );
-  if (S.me?.role === 'admin') links.push(['#/weather', '🌤️ Погода']);
-  if (S.me?.role === 'club') links.push(['#/club', 'Мой клуб']);
-  if (S.me?.role === 'admin') links.push(['#/club', 'Клуб'], ['#/admin', 'Админка']);
+  if (isAdmin) links.push(['#/weather', '🌤️ Погода', '🌤️', 'manage', false]);
+  if (S.me?.role === 'club') links.push(['#/club', 'Мой клуб', '⚽', 'manage', true]);
+  if (isAdmin) links.push(['#/club', 'Клуб', '⚽', 'manage', false], ['#/admin', 'Админка', '⚙️', 'manage', true]);
+
   const cur = location.hash || '#/';
   const curSeg = cur.split('/')[1];
-  $('#nav').innerHTML = links.map(([h, t]) => {
-    const isLive = h === '#/draw' && isDrawLive;
+  const isActiveLink = (h) => {
     const hSeg = h.split('/')[1];
-    const activeClass = ((curSeg === hSeg || (hSeg === 'leaders' && (curSeg === 'fair-play' || curSeg === 'peoples-rating'))) && (h !== '#/' || cur === '#/' || cur === '#')) ? 'on' : '';
+    return !!((curSeg === hSeg || (hSeg === 'leaders' && (curSeg === 'fair-play' || curSeg === 'peoples-rating'))) && (h !== '#/' || cur === '#/' || cur === '#'));
+  };
+
+  $('#nav').innerHTML = links.map(([h, t, _ico, _grp, tabletPrimary]) => {
+    const isLive = h === '#/draw' && isDrawLive;
+    const activeClass = isActiveLink(h) ? 'on' : '';
+    const prioClass = tabletPrimary ? ' nav-prio' : ' nav-secondary';
     const liveStyle = isLive ? 'style="color:#fef08a;font-weight:700;background:rgba(239,68,68,0.25);border:1px solid rgba(239,68,68,0.5)"' : '';
-    return `<a href="${h}" class="${activeClass}" ${liveStyle}>${t}</a>`;
+    return `<a href="${h}" class="${activeClass}${prioClass}" ${liveStyle}>${t}</a>`;
   }).join('');
 
   const displayName = S.me
@@ -3747,8 +3784,112 @@ function drawChrome() {
 
   const userBox = S.me
     ? `<span style="display:inline-flex;align-items:center;gap:6px">${tgAva}<span>${e(displayName)}</span></span><button id="out" title="Выйти из клуба">Выйти</button>`
-    : `${tgMeta?.displayName ? `<span style="display:inline-flex;align-items:center;gap:6px;opacity:.92">${tgAva}<span>${e(tgMeta.displayName)}</span></span>` : ''}<a href="#/login" style="color:#fff;font-weight:600;white-space:nowrap">Войти по коду</a>`;
+    : `${tgMeta?.displayName ? `<span class="who-tg" style="display:inline-flex;align-items:center;gap:6px;opacity:.92">${tgAva}<span>${e(tgMeta.displayName)}</span></span>` : ''}<a href="#/login" style="color:#fff;font-weight:600;white-space:nowrap">Войти</a>`;
   $('#who').innerHTML = userBox;
+
+  // Фиксированная нижняя панель для смартфонов (зона большого пальца)
+  const tabbar = document.getElementById('mobTabbar');
+  if (tabbar) {
+    const fourthItem = S.me?.role === 'club'
+      ? ['#/club', 'Мой клуб', '⚽']
+      : (isAdmin ? ['#/admin', 'Админка', '⚙️'] : ['#/predictions', 'Прогнозы', '🎯']);
+    const mobTabs = [
+      ['#/', 'Главная', '🏠'],
+      ['#/table/' + navComp, 'Таблицы', '🏆'],
+      ['#/fixtures/' + navComp, 'Матчи', '📅'],
+      fourthItem
+    ];
+    const inPrimaryTab = mobTabs.some(([h]) => isActiveLink(h));
+    tabbar.innerHTML = mobTabs.map(([h, label, ico]) => `
+      <a href="${h}" class="mob-tab ${isActiveLink(h) ? 'on' : ''}">
+        <span class="mob-tab-ico" aria-hidden="true">${ico}</span>
+        <span class="mob-tab-lbl">${label}</span>
+      </a>
+    `).join('') + `
+      <button type="button" class="mob-tab ${!inPrimaryTab ? 'on' : ''}" id="mobMenuBtn" aria-label="Все разделы">
+        <span class="mob-tab-ico" aria-hidden="true">☰</span>
+        <span class="mob-tab-lbl">Меню</span>
+      </button>
+    `;
+    const mobMenuBtn = document.getElementById('mobMenuBtn');
+    if (mobMenuBtn) {
+      mobMenuBtn.onclick = () => {
+        const dr = document.getElementById('navDrawer');
+        setNavDrawerOpen(!(dr && dr.classList.contains('open')));
+      };
+    }
+  }
+
+  // Выдвижное меню «Разделы» для телефона и планшета
+  const drawer = document.getElementById('navDrawer');
+  const drawerBg = document.getElementById('navDrawerBg');
+  const moreBtn = document.getElementById('navMoreBtn');
+  if (drawer) {
+    const renderGrp = (title, items) => items.length ? `
+      <div class="nav-drawer-sec">
+        <div class="nav-drawer-sec-title">${title}</div>
+        <div class="nav-drawer-grid">
+          ${items.map(([h, t, ico]) => {
+            const isLive = h === '#/draw' && isDrawLive;
+            return `<a href="${h}" class="nav-drawer-link ${isActiveLink(h) ? 'on' : ''} ${isLive ? 'is-live' : ''}">
+              <span class="nav-drawer-ico" aria-hidden="true">${ico}</span>
+              <span class="nav-drawer-txt">${t.replace(/^[^\wА-Яа-яЁё🔴❄️☀️🎲📊🔄🎯📺🇷🇺🏟️🌤️⚽⚙️]+\s*/, '')}</span>
+            </a>`;
+          }).join('')}
+        </div>
+      </div>` : '';
+    const mainGrp = links.filter(x => x[3] === 'main');
+    const extraGrp = links.filter(x => x[3] === 'extra');
+    const manageGrp = links.filter(x => x[3] === 'manage');
+
+    drawer.innerHTML = `
+      <div class="nav-drawer-head">
+        <div class="nav-drawer-user">
+          <div class="nav-drawer-eyebrow">Вирт РПЛ</div>
+          <div class="nav-drawer-name">${S.me ? e(displayName) : (tgMeta?.displayName ? e(tgMeta.displayName) : 'Гостевой режим')}</div>
+        </div>
+        <button type="button" class="nav-drawer-close" id="navDrawerClose" aria-label="Закрыть меню">✕</button>
+      </div>
+      <div class="nav-drawer-body">
+        ${renderGrp('Соревнования и матчи', mainGrp)}
+        ${renderGrp('Лига и активности', extraGrp)}
+        ${renderGrp('Управление', manageGrp)}
+      </div>
+      <div class="nav-drawer-foot">
+        ${S.me
+          ? `<button type="button" class="btn alt" id="drawerOutBtn" style="width:100%">Выйти из профиля (${e(displayName)})</button>`
+          : `<a href="#/login" class="btn" style="width:100%;text-align:center">Войти по коду клуба</a>`}
+      </div>
+    `;
+
+    drawer.querySelectorAll('a[href]').forEach(a => {
+      a.addEventListener('click', () => setNavDrawerOpen(false));
+    });
+    const closeBtn = document.getElementById('navDrawerClose');
+    if (closeBtn) closeBtn.onclick = () => setNavDrawerOpen(false);
+    const drawerOutBtn = document.getElementById('drawerOutBtn');
+    if (drawerOutBtn) {
+      drawerOutBtn.onclick = () => {
+        setNavDrawerOpen(false);
+        document.getElementById('out')?.click();
+      };
+    }
+  }
+  if (!NAV_DRAWER_BOUND) {
+    NAV_DRAWER_BOUND = true;
+    if (moreBtn) {
+      moreBtn.addEventListener('click', () => {
+        const dr = document.getElementById('navDrawer');
+        setNavDrawerOpen(!(dr && dr.classList.contains('open')));
+      });
+    }
+    if (drawerBg) {
+      drawerBg.addEventListener('click', () => setNavDrawerOpen(false));
+    }
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') setNavDrawerOpen(false);
+    });
+  }
 
   const btnOut = $('#out');
   if (btnOut) {
@@ -3791,6 +3932,7 @@ function drawChrome() {
 
 let PREV_HASH = '#/';
 window.addEventListener('hashchange', (ev) => {
+  setNavDrawerOpen(false);
   const oldUrl = ev.oldURL;
   if (oldUrl && oldUrl.includes('#')) {
     const oldHash = '#' + oldUrl.split('#')[1];
@@ -4025,10 +4167,10 @@ const tableHtml = (rows, opts = {}) => {
 async function pgLogin(app) {
   app.innerHTML = '';
   const wrap = document.createElement('div');
-  wrap.style.cssText = 'min-height:calc(100vh - 150px);display:flex;align-items:center;justify-content:center;padding:20px 12px';
+  wrap.className = 'login-wrap';
 
   const card = document.createElement('form');
-  card.style.cssText = 'max-width:440px;width:100%;background:#fff;border-radius:16px;padding:32px 28px;box-shadow:0 16px 40px rgba(15,35,24,0.12);border:1px solid rgba(25,118,62,0.15)';
+  card.className = 'login-card';
 
   const currentWho = S.me ? (S.me.role === 'admin' ? 'Администратор' : (S.me.teamName || teamName(S.me.teamId) || 'Клуб')) : null;
   const tgLoginUser = window.__TG_USER__ || (() => {
@@ -5176,10 +5318,10 @@ async function pgTable(app, comp = 'rpl') {
 
     app.innerHTML = `
     <div class="comp-banner" style="background:linear-gradient(135deg, #4a0408 0%, #7a0c12 50%, #b8161f 100%);color:#fff;border-color:#f5d76e;">
-      <div style="display:flex;align-items:center;gap:16px;">
-        <img src="${logoUrl}" alt="${e(title)}" class="comp-banner-logo" style="width:72px;height:72px;filter:drop-shadow(0 4px 10px rgba(0,0,0,0.5))" onerror="this.src='/logos/leagues/cup-trophy.svg'"/>
-        <div>
-          <h1 class="comp-banner-title" style="color:#fff;display:flex;align-items:center;gap:10px">
+      <div class="sc-banner-row">
+        <img src="${logoUrl}" alt="${e(title)}" class="comp-banner-logo sc-banner-logo" onerror="this.src='/logos/leagues/cup-trophy.svg'"/>
+        <div style="min-width:0">
+          <h1 class="comp-banner-title" style="color:#fff;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             Суперкубок России по футболу
             <span style="font-size:12px;background:#f5d76e;color:#5c1015;padding:3px 8px;border-radius:6px;font-weight:800;letter-spacing:.05em">ТРОФЕЙ</span>
           </h1>
@@ -5190,7 +5332,7 @@ async function pgTable(app, comp = 'rpl') {
     ${renderCompTabs(comp, 'table')}
 
     ${winnerName ? `
-      <div class="panel" style="background:linear-gradient(135deg, #fefce8 0%, #fef08a 100%);border:2px solid #eab308;text-align:center;padding:24px 16px;box-shadow:0 8px 24px rgba(234,179,8,0.2)">
+      <div class="panel sc-winner-panel" style="background:linear-gradient(135deg, #fefce8 0%, #fef08a 100%);border:2px solid #eab308;text-align:center;box-shadow:0 8px 24px rgba(234,179,8,0.2)">
         <div style="font-size:36px;margin-bottom:6px">🏆👑</div>
         <div class="muted small" style="text-transform:uppercase;letter-spacing:.08em;font-weight:700;color:#854d0e">Обладатель Суперкубка России ${e(seasonYear)}</div>
         <h2 style="font-size:26px;color:#713f12;margin:6px 0 12px;font-family:Unbounded,sans-serif">${e(winnerName)}</h2>
@@ -5198,7 +5340,7 @@ async function pgTable(app, comp = 'rpl') {
       </div>
     ` : ''}
 
-    <div class="panel" style="padding:22px;border:2px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,0.04)">
+    <div class="panel sc-card-panel" style="border:2px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,0.04)">
       <div class="row sp" style="margin-bottom:16px;border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:wrap;gap:8px">
         <div style="font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px">
           <span>🏆</span> ${e(f?.label || 'Суперкубок России · Финал')}
@@ -5213,34 +5355,34 @@ async function pgTable(app, comp = 'rpl') {
 
       ${f?.note ? `<div style="font-size:12.5px;color:#854d0e;background:#fefce8;border:1px solid #fde047;border-radius:6px;padding:6px 12px;margin-bottom:14px"><b>Участники турнира:</b> ${e(f.note)}</div>` : ''}
 
-      <div style="display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;padding:14px 0">
-        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px">
-          <img src="${hLogo}" alt="" style="width:72px;height:72px;object-fit:contain" onerror="this.style.display='none'">
-          <b style="font-size:18px">${e(hName)}</b>
+      <div class="sc-matchup">
+        <div class="sc-team-col">
+          <img src="${hLogo}" alt="" class="sc-team-logo" onerror="this.style.display='none'">
+          <b class="sc-team-name">${e(hName)}</b>
         </div>
 
-        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px">
+        <div class="sc-center-col">
           ${isDone ? `
-            <div style="font-size:34px;font-weight:900;font-family:Unbounded,sans-serif;color:var(--deep)">
+            <div class="sc-score-num">
               ${f.hg} : ${f.ag}
             </div>
             ${f.pen ? `<div class="tag" style="background:#fef08a;color:#713f12;font-size:12px;font-weight:700">пенальти ${f.pen.hg} : ${f.pen.ag}</div>` : ''}
             <span class="badge" style="background:#22c55e;color:#fff;font-size:12px">Завершён</span>
           ` : isLive ? `
-            <div style="font-size:30px;font-weight:900;color:#dc2626;display:flex;align-items:center;gap:6px">
+            <div class="sc-score-num" style="color:#dc2626;display:flex;align-items:center;gap:6px">
               <span class="live-dot"></span> LIVE
             </div>
             <span class="badge warn">Идёт матч</span>
           ` : `
-            <div style="font-size:24px;font-weight:800;color:var(--muted);font-family:Unbounded,sans-serif">VS</div>
+            <div class="sc-vs">VS</div>
             <div style="font-size:13px;color:var(--muted)">17:30 МСК</div>
             <span class="badge">Запланирован</span>
           `}
         </div>
 
-        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px">
-          <img src="${aLogo}" alt="" style="width:72px;height:72px;object-fit:contain" onerror="this.style.display='none'">
-          <b style="font-size:18px">${e(aName)}</b>
+        <div class="sc-team-col">
+          <img src="${aLogo}" alt="" class="sc-team-logo" onerror="this.style.display='none'">
+          <b class="sc-team-name">${e(aName)}</b>
           <span class="tag" style="background:#eff6ff;color:#1e40af;font-size:12px">Обладатель Кубка</span>
         </div>
       </div>
@@ -16635,34 +16777,36 @@ function renderGroupedSubsEditor({
       const legBadge = isRpl && stInfo
         ? `<span class="tag" style="font-size:11px;white-space:nowrap;${rowIsOver ? 'background:#fee2e2;color:#991b1b;border-color:#fca5a5;font-weight:700' : 'background:rgba(22,163,74,.1);color:#15803d;border-color:rgba(22,163,74,.28)'}">${rowIsOver ? '⛔' : '⚡'} ${stInfo.projected}/${limit.onPitch} лег.</span>`
         : '';
-      return `<div style="display:flex;align-items:center;gap:8px;padding:${rowIsOver ? '7px 8px' : '5px 0'};border-bottom:1px dashed var(--line);flex-wrap:wrap;${rowIsOver ? 'background:rgba(220,38,38,.06);border:1px solid rgba(220,38,38,.3);border-radius:7px;margin:4px 0' : ''}">
-        <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:165px">
-          <span class="small muted" style="white-space:nowrap">Уходит:</span>
-          <select class="gs-out-pick" data-sub-idx="${idx}" style="flex:1;min-width:115px">${outOpts}</select>
+      return `<div class="gs-sub-row ${rowIsOver ? 'is-over' : ''}">
+        <div class="gs-sub-pair">
+          <span class="small muted">Уходит:</span>
+          <select class="gs-out-pick" data-sub-idx="${idx}">${outOpts}</select>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:165px">
-          <span class="small muted" style="white-space:nowrap">Выходит:</span>
-          <select class="gs-in-pick" data-sub-idx="${idx}" style="flex:1;min-width:115px">${inOpts}</select>
+        <div class="gs-sub-pair">
+          <span class="small muted">Выходит:</span>
+          <select class="gs-in-pick" data-sub-idx="${idx}">${inOpts}</select>
         </div>
-        <select class="gs-cond-pick" data-sub-idx="${idx}" style="min-width:135px">${condOpts}</select>
-        ${legBadge}
-        <button type="button" class="btn sm alt gs-del-btn" data-sub-idx="${idx}" title="Удалить замену" style="padding:3px 8px">✕</button>
+        <select class="gs-cond-pick" data-sub-idx="${idx}">${condOpts}</select>
+        <div class="gs-sub-tail">
+          ${legBadge}
+          <button type="button" class="btn sm alt gs-del-btn" data-sub-idx="${idx}" title="Удалить замену">✕</button>
+        </div>
       </div>`;
     }).join('');
 
-    return `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,0.03)">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:6px;margin-bottom:4px;border-bottom:1px solid var(--line)">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    return `<div class="gs-win-card">
+      <div class="gs-win-head">
+        <div class="gs-win-meta">
           <span class="tag" style="font-weight:700">Окно #${wIdx + 1}</span>
-          <label class="small" style="display:flex;align-items:center;gap:4px;margin:0;font-weight:600">
+          <label class="small gs-min-lbl">
             <span>Минута:</span>
-            <input type="number" min="1" max="${maxMin}" class="gs-win-min" data-win-min="${grp.minute}" value="${grp.minute}" style="width:62px;padding:3px 6px;text-align:center;font-weight:700">
+            <input type="number" min="1" max="${maxMin}" class="gs-win-min" data-win-min="${grp.minute}" value="${grp.minute}">
           </label>
-          <span class="small muted">замен в окне: <b>${grp.items.length}</b></span>
+          <span class="small muted">замен: <b>${grp.items.length}</b></span>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <button type="button" class="btn sm alt gs-win-add-one" data-win-min="${grp.minute}" ${maxCanAdd ? '' : 'disabled'} style="font-size:11px;padding:3px 8px">+ Замена в это окно</button>
-          <button type="button" class="btn sm alt gs-win-del" data-win-min="${grp.minute}" title="Удалить всё окно замен" style="font-size:11px;padding:3px 8px">✕ Окно</button>
+        <div class="gs-win-actions">
+          <button type="button" class="btn sm alt gs-win-add-one" data-win-min="${grp.minute}" ${maxCanAdd ? '' : 'disabled'}>+ Замена в окно</button>
+          <button type="button" class="btn sm alt gs-win-del" data-win-min="${grp.minute}" title="Удалить всё окно замен">✕ Окно</button>
         </div>
       </div>
       <div>${rowsHtml}</div>
@@ -16674,18 +16818,18 @@ function renderGroupedSubsEditor({
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
       <div style="font-weight:700;font-size:13px">${titlePrefix} (${validSubs.length}/${subCapTxt} · окон: ${distinctTimes.length}/${winCapTxt})</div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.22);margin-bottom:6px">
-      <span class="small" style="font-weight:700">⏱ Создать окно замен:</span>
-      <label class="small" style="display:flex;align-items:center;gap:4px;margin:0">
+    <div class="gs-create-bar">
+      <span class="small gs-create-title">⏱ Создать окно замен:</span>
+      <label class="small gs-min-lbl">
         <span>Минута:</span>
-        <input type="number" min="1" max="${maxMin}" class="gs-new-min" value="${draftWindow.minute}" style="width:62px;padding:4px 6px;text-align:center;font-weight:700" ${maxCanAdd ? '' : 'disabled'}>
+        <input type="number" min="1" max="${maxMin}" class="gs-new-min" value="${draftWindow.minute}" ${maxCanAdd ? '' : 'disabled'}>
       </label>
-      <label class="small" style="display:flex;align-items:center;gap:4px;margin:0">
-        <span>Замен в окне:</span>
-        <input type="number" min="1" max="${Math.max(1, maxCanAdd)}" class="gs-new-cnt" value="${draftWindow.count}" style="width:54px;padding:4px 6px;text-align:center;font-weight:700" ${maxCanAdd ? '' : 'disabled'}>
+      <label class="small gs-min-lbl">
+        <span>Замен:</span>
+        <input type="number" min="1" max="${Math.max(1, maxCanAdd)}" class="gs-new-cnt" value="${draftWindow.count}" ${maxCanAdd ? '' : 'disabled'}>
       </label>
-      <select class="gs-new-cond" style="min-width:135px" ${maxCanAdd ? '' : 'disabled'}>${newCondOpts}</select>
-      <button type="button" class="btn sm gs-add-win-btn" ${maxCanAdd ? '' : 'disabled'} style="font-size:11.5px;padding:4px 10px">+ Добавить окно</button>
+      <select class="gs-new-cond" ${maxCanAdd ? '' : 'disabled'}>${newCondOpts}</select>
+      <button type="button" class="btn sm gs-add-win-btn" ${maxCanAdd ? '' : 'disabled'}>+ Добавить окно</button>
     </div>
     <div class="muted small" style="margin-bottom:${groups.length ? '4px' : '0'}">${subRules.unlimitedSubs ? 'Укажите минуту один раз и количество замен в этом окне (число замен и окон не ограничено).' : 'Укажите минуту один раз и сколько замен сделать в этом окне — все замены внутри окна выйдут на одной остановке.'}</div>
     ${groupsHtml}
@@ -29797,8 +29941,9 @@ document.addEventListener('click', (ev) => {
   ensureStadiums().then(m => m.openStadiumModal(sid)).catch(() => {});
 });
 
-/* прячем подсказку «прокручивайте таблицу», если таблица и так помещается */
+/* прячем подсказку «прокручивайте таблицу», если таблица и так помещается, и центрируем активную вкладку на узком экране */
 (function(){
+  var lastCenteredEl = null;
   function upd(){
     document.querySelectorAll('.wrap').forEach(function(w){
       var fits = w.scrollWidth <= w.clientWidth + 1;
@@ -29806,8 +29951,18 @@ document.addEventListener('click', (ev) => {
       var h = w.previousElementSibling;
       if (h && h.classList && h.classList.contains('scroll-hint')) h.classList.toggle('off', fits);
     });
+    if (window.innerWidth <= 1024) {
+      document.querySelectorAll('.tabs button.on').forEach(function(btn){
+        if (btn === lastCenteredEl) return;
+        var parent = btn.parentElement;
+        if (parent && parent.scrollWidth > parent.clientWidth + 4) {
+          lastCenteredEl = btn;
+          try { btn.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
+        }
+      });
+    }
   }
-  var t; function later(){ clearTimeout(t); t = setTimeout(upd, 120); }
+  var t; function later(){ clearTimeout(t); t = setTimeout(upd, 90); }
   window.addEventListener('resize', later);
   window.addEventListener('load', later);
   new MutationObserver(later).observe(document.documentElement, {childList:true, subtree:true});

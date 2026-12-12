@@ -158,7 +158,11 @@ function ensureBonusStyles() {
       margin-top:8px;
     }
     .mb-player-grid{display:grid;grid-template-columns:1.25fr 1.1fr 0.75fr auto;gap:8px;align-items:center}
-    @media(max-width:760px){.mb-player-grid{grid-template-columns:1fr}}
+    @media(max-width:760px){
+      .mb-player-grid{grid-template-columns:1fr}
+      .mb-card{padding:12px}
+      .mb-chip{min-height:34px;padding:6px 10px}
+    }
     .mb-custom-box{
       margin-top:8px;
       padding:8px 10px;

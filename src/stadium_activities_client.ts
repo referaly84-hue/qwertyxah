@@ -252,8 +252,11 @@ function ensureStadiumActStyles() {
       background:#fdfaf0;border:1px solid #e6c665;border-radius:9px;padding:12px 15px;
       display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
     }
-    .stx-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(300px,0.85fr);gap:16px;align-items:start}
-    @media(max-width:880px){.stx-layout{grid-template-columns:1fr}}
+    .stx-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(min(100%,300px),0.85fr);gap:16px;align-items:start}
+    @media(max-width:880px){
+      .stx-layout{grid-template-columns:minmax(0,1fr)}
+      .sa-summary-box,.stx-ledger{position:static}
+    }
     .stx-panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
     .stx-block{padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid var(--line)}
     .stx-block:last-child{padding-bottom:0;margin-bottom:0;border-bottom:0}
@@ -290,6 +293,15 @@ function ensureStadiumActStyles() {
     .stx-note.caution{background:#fffbeb;border-color:#fcd34d;color:#92400e}
     .stx-note.good{background:#eff8f2;border-color:#a7d7b8;color:#14532d}
     .stx-ledger{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;position:sticky;top:64px}
+    @media(max-width:880px){.stx-ledger{position:static}}
+    @media(max-width:680px){
+      .sa-hero,.stx-arena-hdr{padding:14px 12px;gap:12px}
+      .sa-hero-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+      .sa-kpi{min-width:0;padding:8px 10px}
+      .sa-fx-btn,.stx-fx-card{min-width:190px;max-width:82vw}
+      .sa-scene-box,.stx-panel,.stx-ledger{padding:13px 12px}
+      .stx-arena-title{font-size:17px}
+    }
     .stx-bowl-box{padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
     .stx-bowl-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:8px;font-variant-numeric:tabular-nums}
     .stx-bowl-item{display:inline-flex;align-items:center;gap:6px}
